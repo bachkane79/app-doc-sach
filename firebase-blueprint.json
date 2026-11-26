@@ -1,0 +1,726 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Danh sách người dùng có đặc quyền Quản trị viên của READ+",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Địa chỉ email của Quản trị viên"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "superadmin"],
+          "description": "Vai trò quản trị"
+        },
+        "assignedAt": {
+          "type": "string",
+          "description": "Thời điểm cấp quyền"
+        }
+      },
+      "required": ["email", "role"]
+    },
+    "PublishedBook": {
+      "title": "PublishedBook",
+      "description": "Sách đã được Quản trị viên thẩm định và xuất bản cho cộng đồng độc giả",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Mã định danh duy nhất của cuốn sách"
+        },
+        "title": {
+          "type": "string",
+          "description": "Tên chính thức của tác phẩm"
+        },
+        "author": {
+          "type": "string",
+          "description": "Tác giả"
+        },
+        "category": {
+          "type": "string",
+          "description": "Thể loại sách"
+        },
+        "language": {
+          "type": "string",
+          "description": "Ngôn ngữ văn bản"
+        },
+        "description": {
+          "type": "string",
+          "description": "Mô tả nội dung"
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Đường dẫn ảnh bìa"
+        },
+        "pdfFileUrl": {
+          "type": "string",
+          "description": "Đường dẫn tệp PDF gốc lưu trữ an toàn"
+        },
+        "totalPages": {
+          "type": "number",
+          "description": "Số trang ước tính"
+        },
+        "totalWords": {
+          "type": "number",
+          "description": "Tổng số lượng từ"
+        },
+        "totalChapters": {
+          "type": "number",
+          "description": "Tổng số chương"
+        },
+        "rightsStatus": {
+          "type": "string",
+          "description": "Tình trạng bản quyền"
+        },
+        "rightsEvidence": {
+          "type": "string",
+          "description": "Căn cứ pháp lý phân phối"
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "Thời điểm xuất bản"
+        },
+        "publishedBy": {
+          "type": "string",
+          "description": "UID của Quản trị viên xuất bản"
+        },
+        "version": {
+          "type": "number",
+          "description": "Phiên bản xuất bản"
+        },
+        "isExternalLink": {
+          "type": "boolean",
+          "description": "Cờ đánh dấu sách đọc qua đường dẫn trực tuyến"
+        },
+        "externalUrl": {
+          "type": "string",
+          "description": "Đường dẫn URL đọc sách trực tuyến"
+        },
+        "isExternalWebBook": {
+          "type": "boolean",
+          "description": "Cờ đánh dấu sách đọc trực tuyến (tương thích)"
+        },
+        "externalWebUrl": {
+          "type": "string",
+          "description": "Đường dẫn URL đọc trực tuyến (tương thích)"
+        },
+        "pagesJson": {
+          "type": "string",
+          "description": "JSON danh sách các trang đọc của sách"
+        }
+      },
+      "required": ["id", "title", "author", "category"]
+    },
+    "PublishedChapter": {
+      "title": "PublishedChapter",
+      "description": "Từng chương riêng lẻ của sách đã xuất bản (tránh lưu document quá 1MB)",
+      "type": "object",
+      "properties": {
+        "chapterIndex": {
+          "type": "number",
+          "description": "Thứ tự chương (1-indexed)"
+        },
+        "title": {
+          "type": "string",
+          "description": "Tiêu đề chương"
+        },
+        "content": {
+          "type": "string",
+          "description": "Văn bản toàn văn đã chuẩn hóa của chương"
+        },
+        "blocksJson": {
+          "type": "string",
+          "description": "Cấu trúc blocks (headings, paragraphs, verses) dạng JSON"
+        },
+        "wordCount": {
+          "type": "number",
+          "description": "Số từ trong chương"
+        }
+      },
+      "required": ["chapterIndex", "title", "content"]
+    },
+    "BookDraft": {
+      "title": "BookDraft",
+      "description": "Bản nháp sách của Quản trị viên trong quá trình nhập, chuyển đổi và biên tập",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Mã định danh bản nháp"
+        },
+        "title": {
+          "type": "string",
+          "description": "Tên sách"
+        },
+        "author": {
+          "type": "string",
+          "description": "Tác giả"
+        },
+        "category": {
+          "type": "string",
+          "description": "Thể loại"
+        },
+        "language": {
+          "type": "string",
+          "description": "Ngôn ngữ"
+        },
+        "description": {
+          "type": "string",
+          "description": "Mô tả sách"
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "URL ảnh bìa"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "processing", "needs_review", "ready", "published", "failed"],
+          "description": "Trạng thái quy trình xuất bản"
+        },
+        "pipelineProgress": {
+          "type": "number",
+          "description": "Tiến độ chuyển đổi (0 - 100)"
+        },
+        "pipelineStage": {
+          "type": "string",
+          "description": "Giai đoạn chuyển đổi hiện tại"
+        },
+        "activeJobId": {
+          "type": "string",
+          "description": "Mã Job chuyển đổi gần nhất"
+        },
+        "conversionVersion": {
+          "type": "number",
+          "description": "Phiên bản chuyển đổi"
+        },
+        "rightsStatus": {
+          "type": "string",
+          "description": "Căn cứ quyền phân phối"
+        },
+        "rightsEvidence": {
+          "type": "string",
+          "description": "Minh chứng bản quyền"
+        },
+        "originalFileName": {
+          "type": "string",
+          "description": "Tên file PDF gốc"
+        },
+        "originalFileStoragePath": {
+          "type": "string",
+          "description": "Đường dẫn lưu trữ PDF an toàn"
+        },
+        "pageCount": {
+          "type": "number",
+          "description": "Số trang gốc của PDF"
+        },
+        "warningsJson": {
+          "type": "string",
+          "description": "Danh sách cảnh báo chuyển đổi theo trang"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Thời điểm cập nhật cuối"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Thời điểm khởi tạo"
+        }
+      },
+      "required": ["id", "title", "author", "status", "updatedAt"]
+    },
+    "DraftChapter": {
+      "title": "DraftChapter",
+      "description": "Chương của bản nháp đang được biên tập",
+      "type": "object",
+      "properties": {
+        "chapterIndex": {
+          "type": "number",
+          "description": "Thứ tự chương (1-indexed)"
+        },
+        "title": {
+          "type": "string",
+          "description": "Tiêu đề chương"
+        },
+        "content": {
+          "type": "string",
+          "description": "Nội dung văn bản chương"
+        },
+        "blocksJson": {
+          "type": "string",
+          "description": "Danh sách blocks có toạ độ gốc"
+        },
+        "sourcePageStart": {
+          "type": "number",
+          "description": "Trang bắt đầu trong PDF gốc"
+        },
+        "sourcePageEnd": {
+          "type": "number",
+          "description": "Trang kết thúc trong PDF gốc"
+        },
+        "needsReview": {
+          "type": "boolean",
+          "description": "Đánh dấu chương cần rà soát"
+        }
+      },
+      "required": ["chapterIndex", "title", "content"]
+    },
+    "ConversionJob": {
+      "title": "ConversionJob",
+      "description": "Công việc chuyển đổi PDF bất đồng bộ theo từng trang",
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "description": "Mã công việc chuyển đổi"
+        },
+        "bookId": {
+          "type": "string",
+          "description": "Mã sách"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "processing", "needs_review", "ready", "failed"],
+          "description": "Trạng thái công việc"
+        },
+        "processedPages": {
+          "type": "number",
+          "description": "Số trang đã hoàn tất"
+        },
+        "totalPages": {
+          "type": "number",
+          "description": "Tổng số trang cần xử lý"
+        },
+        "stage": {
+          "type": "string",
+          "description": "Mô tả giai đoạn đang chạy"
+        },
+        "errors": {
+          "type": "string",
+          "description": "Chi tiết lỗi theo từng trang (JSON)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Thời điểm cập nhật"
+        }
+      },
+      "required": ["jobId", "bookId", "status"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Hồ sơ tài khoản độc giả hoặc quản trị viên trên READ+",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "UID của người dùng"
+        },
+        "uid": {
+          "type": "string",
+          "description": "UID của người dùng trên Firebase Auth"
+        },
+        "name": {
+          "type": "string",
+          "description": "Tên hiển thị của người dùng"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Tên hiển thị"
+        },
+        "email": {
+          "type": "string",
+          "description": "Địa chỉ email đăng ký"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "reader", "guest"],
+          "description": "Vai trò tài khoản"
+        },
+        "avatar": {
+          "type": "string",
+          "description": "Đường dẫn ảnh đại diện"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Đường dẫn ảnh đại diện"
+        },
+        "readingStreak": {
+          "type": "number",
+          "description": "Chuỗi ngày đọc sách liên tiếp"
+        },
+        "dailyReadingGoalMinutes": {
+          "type": "number",
+          "description": "Mục tiêu số phút đọc sách mỗi ngày"
+        },
+        "preferredTheme": {
+          "type": "string",
+          "enum": ["light", "dark", "sepia"],
+          "description": "Giao diện đọc yêu thích"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["email", "google", "facebook", "guest"],
+          "description": "Phương thức xác thực"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Thời điểm tạo tài khoản"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "description": "Thời điểm đăng nhập gần nhất"
+        },
+        "journalEntriesJson": {
+          "type": "string",
+          "description": "JSON danh sách nhật ký suy ngẫm của người dùng"
+        },
+        "readingStatsJson": {
+          "type": "string",
+          "description": "JSON thống kê thời lượng và tiến độ đọc sách của người dùng"
+        },
+        "challengesJson": {
+          "type": "string",
+          "description": "JSON tiến độ thử thách đọc sách của người dùng"
+        },
+        "personalBookshelfJson": {
+          "type": "string",
+          "description": "JSON danh sách tủ sách cá nhân và tiến độ trang của người dùng"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Thời điểm đồng bộ dữ liệu gần nhất"
+        }
+      },
+      "required": ["uid", "name", "email", "role"]
+    },
+    "UserReadingProgress": {
+      "title": "UserReadingProgress",
+      "description": "Tiến độ đọc, vị trí trang và bookmark riêng tư của từng độc giả",
+      "type": "object",
+      "properties": {
+        "bookId": {
+          "type": "string",
+          "description": "Mã cuốn sách"
+        },
+        "currentPage": {
+          "type": "number",
+          "description": "Trang/chương đang đọc dở"
+        },
+        "progressPercentage": {
+          "type": "number",
+          "description": "Phần trăm hoàn thành"
+        },
+        "lastReadAt": {
+          "type": "string",
+          "description": "Thời điểm đọc gần nhất"
+        },
+        "bookmarks": {
+          "type": "string",
+          "description": "JSON danh sách các trang bookmark"
+        }
+      },
+      "required": ["bookId", "currentPage", "lastReadAt"]
+    },
+    "KhktRegistration": {
+      "title": "KhktRegistration",
+      "description": "Hồ sơ đăng ký tham gia thực nghiệm KHKT của học sinh và trạng thái phê duyệt của Admin",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Mã hồ sơ đăng ký"
+        },
+        "studentName": {
+          "type": "string",
+          "description": "Họ và tên học sinh"
+        },
+        "className": {
+          "type": "string",
+          "description": "Lớp học"
+        },
+        "cccdNumber": {
+          "type": "string",
+          "description": "Số định danh cá nhân / CCCD"
+        },
+        "schoolCode": {
+          "type": "string",
+          "description": "Mã trường xác nhận thực nghiệm"
+        },
+        "email": {
+          "type": "string",
+          "description": "Email học sinh (nếu có)"
+        },
+        "uid": {
+          "type": "string",
+          "description": "UID tài khoản học sinh (nếu có)"
+        },
+        "readingGoalMinutes": {
+          "type": "number",
+          "description": "Mục tiêu đọc sách mỗi ngày (phút)"
+        },
+        "commitmentAccepted": {
+          "type": "boolean",
+          "description": "Đã xác nhận cam kết tham gia thực nghiệm"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Trạng thái phê duyệt: pending, approved, rejected"
+        },
+        "submittedAt": {
+          "type": "string",
+          "description": "Thời điểm học sinh gửi đăng ký"
+        },
+        "reviewedAt": {
+          "type": "string",
+          "description": "Thời điểm Admin phê duyệt hoặc từ chối"
+        },
+        "reviewedBy": {
+          "type": "string",
+          "description": "Email Admin thực hiện xét duyệt"
+        },
+        "reviewNote": {
+          "type": "string",
+          "description": "Ghi chú phê duyệt của Admin"
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Timestamp cập nhật gần nhất (ms)"
+        }
+      },
+      "required": [
+        "id",
+        "studentName",
+        "className",
+        "cccdNumber",
+        "schoolCode",
+        "status",
+        "submittedAt"
+      ]
+    },
+    "PaperReadingSession": {
+      "title": "PaperReadingSession",
+      "description": "Hồ sơ phiên đọc sách giấy có minh chứng Camera và điểm xác minh AI (Reading Verification Quiz & Reflection)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Mã định danh phiên đọc sách giấy"
+        },
+        "bookTitle": {
+          "type": "string",
+          "description": "Tên cuốn sách giấy"
+        },
+        "author": {
+          "type": "string",
+          "description": "Tác giả cuốn sách"
+        },
+        "fromPage": {
+          "type": "number",
+          "description": "Trang bắt đầu đọc"
+        },
+        "toPage": {
+          "type": "number",
+          "description": "Trang kết thúc đọc"
+        },
+        "pagesReadCount": {
+          "type": "number",
+          "description": "Tổng số trang đã đọc trong phiên"
+        },
+        "libraryBookCode": {
+          "type": "string",
+          "description": "Mã sách thư viện trường / Lớp"
+        },
+        "studentName": {
+          "type": "string",
+          "description": "Họ tên học sinh đọc sách"
+        },
+        "studentClass": {
+          "type": "string",
+          "description": "Lớp của học sinh"
+        },
+        "studentEmail": {
+          "type": "string",
+          "description": "Email học sinh"
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Thời lượng đọc thực tế (giây)"
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Số phút đọc được cộng"
+        },
+        "completedAt": {
+          "type": "string",
+          "description": "Thời điểm hoàn tất"
+        },
+        "readingDate": {
+          "type": "string",
+          "description": "Ngày đọc (YYYY-MM-DD)"
+        },
+        "snapshotDataUrl": {
+          "type": "string",
+          "description": "Ảnh chụp minh chứng Camera"
+        },
+        "pageSnapshotDataUrl": {
+          "type": "string",
+          "description": "Ảnh chụp trang sách vừa đọc"
+        },
+        "q1Summary": {
+          "type": "string",
+          "description": "Câu trả lời 1: Tóm tắt tình tiết/kiến thức"
+        },
+        "q2Detail": {
+          "type": "string",
+          "description": "Câu trả lời 2: Chi tiết xác thực ở trang cuối"
+        },
+        "q3Reflection": {
+          "type": "string",
+          "description": "Câu trả lời 3: Bài học / Cảm nhận cá nhân"
+        },
+        "verificationScore": {
+          "type": "number",
+          "description": "Điểm độ tin cậy xác minh AI (0 - 100)"
+        },
+        "verificationPassed": {
+          "type": "boolean",
+          "description": "Trạng thái đạt yêu cầu (>= 60%)"
+        },
+        "verificationFeedback": {
+          "type": "string",
+          "description": "Nhận xét chấm điểm của AI"
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Timestamp đồng bộ"
+        }
+      },
+      "required": ["id", "bookTitle", "author", "durationMinutes", "completedAt"]
+    },
+    "ReadingSession": {
+      "title": "ReadingSession",
+      "description": "Phiên đọc sách trực tuyến, đọc sách giấy hoặc hoàn thành bài thi Quiz của độc giả trên mọi thiết bị",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Mã định danh phiên đọc"
+        },
+        "uid": {
+          "type": "string",
+          "description": "UID hoặc mã hồ sơ của người đọc"
+        },
+        "userEmail": {
+          "type": "string",
+          "description": "Email của người đọc"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Họ tên của người đọc"
+        },
+        "cccdNumber": {
+          "type": "string",
+          "description": "Số định danh cá nhân / CCCD (nếu có)"
+        },
+        "studentClass": {
+          "type": "string",
+          "description": "Lớp học của học sinh (nếu có)"
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Ngày đọc chuẩn YYYY-MM-DD"
+        },
+        "timestampMs": {
+          "type": "number",
+          "description": "Thời điểm ghi nhận (ms)"
+        },
+        "minutes": {
+          "type": "number",
+          "description": "Số phút đọc thực tế"
+        },
+        "pagesRead": {
+          "type": "number",
+          "description": "Số trang đã đọc"
+        },
+        "bookId": {
+          "type": "string",
+          "description": "Mã sách"
+        },
+        "bookTitle": {
+          "type": "string",
+          "description": "Tên cuốn sách"
+        },
+        "author": {
+          "type": "string",
+          "description": "Tác giả cuốn sách"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["ebook_timer", "paper_camera", "journal", "quiz"],
+          "description": "Nguồn ghi nhận phiên đọc"
+        },
+        "verificationScore": {
+          "type": "number",
+          "description": "Điểm xác minh AI hoặc điểm Quiz (%)"
+        },
+        "quizScore": {
+          "type": "number",
+          "description": "Số câu đúng trong bài thi Quiz"
+        },
+        "quizTotal": {
+          "type": "number",
+          "description": "Tổng số câu trong bài thi Quiz"
+        }
+      },
+      "required": ["id", "uid", "dateIso", "minutes", "bookTitle", "source"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": "Admin",
+      "description": "Danh sách UID quản trị viên có đặc quyền quản lý thư viện chung"
+    },
+    "/published_books/{bookId}": {
+      "schema": "PublishedBook",
+      "description": "Kho sách đã xuất bản công khai cho mọi độc giả đọc"
+    },
+    "/published_books/{bookId}/chapters/{chapterId}": {
+      "schema": "PublishedChapter",
+      "description": "Nội dung từng chương của sách đã xuất bản"
+    },
+    "/admin_book_drafts/{bookId}": {
+      "schema": "BookDraft",
+      "description": "Bản nháp và siêu dữ liệu sách đang biên tập của quản trị viên"
+    },
+    "/admin_book_drafts/{bookId}/chapters/{chapterId}": {
+      "schema": "DraftChapter",
+      "description": "Nội dung từng chương của bản nháp"
+    },
+    "/conversion_jobs/{jobId}": {
+      "schema": "ConversionJob",
+      "description": "Tiến trình chuyển đổi PDF theo từng trang"
+    },
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Hồ sơ cá nhân của từng người dùng trên READ+"
+    },
+    "/users/{userId}/reading_progress/{bookId}": {
+      "schema": "UserReadingProgress",
+      "description": "Tiến độ đọc và đánh dấu trang riêng tư của mỗi người dùng"
+    },
+    "/khkt_registrations/{registrationId}": {
+      "schema": "KhktRegistration",
+      "description": "Danh sách hồ sơ đăng ký thực nghiệm KHKT đồng bộ thời gian thực giữa Học sinh và Admin"
+    },
+    "/paper_reading_sessions/{sessionId}": {
+      "schema": "PaperReadingSession",
+      "description": "Danh sách biên bản đọc sách giấy có minh chứng Camera và điểm xác minh AI đồng bộ với Bảng Quản Trị Admin"
+    },
+    "/reading_sessions/{sessionId}": {
+      "schema": "ReadingSession",
+      "description": "Danh sách phiên đọc sách trực tuyến, đọc sách giấy và hoàn thành bài thi Quiz đồng bộ từ mọi thiết bị độc giả"
+    }
+  }
+}

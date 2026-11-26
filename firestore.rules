@@ -1,0 +1,164 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 1. Helper Functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.@]+$');
+    }
+
+    function isSystemAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email != null &&
+          request.auth.token.email_verified == true && (
+          request.auth.token.email.lower() == 'doanthanhsang26@gmail.com' ||
+          request.auth.token.email.lower() == 'admin@readplus.vn' ||
+          request.auth.token.email.lower() == 'admin2@readplus.vn' ||
+          request.auth.token.email.lower() == 'sang_admin@readplus.vn'
+        )) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidPublishedBook(data) {
+      return data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 500;
+    }
+
+    function isValidUserPayload(data) {
+      return (!data.keys().hasAny(['role']) || data.role != 'admin' || isSystemAdmin())
+        && (!data.keys().hasAny(['name']) || (data.name is string && data.name.size() <= 200))
+        && (!data.keys().hasAny(['email']) || (data.email is string && data.email.size() <= 254));
+    }
+
+    function isValidKhktRegistration(data) {
+      return data.studentName is string
+        && data.studentName.size() >= 1
+        && data.studentName.size() <= 200
+        && (!data.keys().hasAny(['cccdNumber']) || (data.cccdNumber is string && data.cccdNumber.size() <= 32));
+    }
+
+    function isValidPaperSession(data) {
+      return data.bookTitle is string
+        && data.bookTitle.size() >= 1
+        && data.bookTitle.size() <= 400
+        && (!data.keys().hasAny(['durationMinutes']) || (data.durationMinutes is number && data.durationMinutes >= 0 && data.durationMinutes <= 600))
+        && (!data.keys().hasAny(['pageSnapshotDataUrl']) || (data.pageSnapshotDataUrl is string && data.pageSnapshotDataUrl.size() <= 500000));
+    }
+
+    function isValidReadingSession(data) {
+      return (!data.keys().hasAny(['minutes']) || (data.minutes is number && data.minutes >= 0 && data.minutes <= 600))
+        && (!data.keys().hasAny(['bookTitle']) || (data.bookTitle is string && data.bookTitle.size() <= 400));
+    }
+
+    function isValidReadingJournal(data) {
+      return (!data.keys().hasAny(['bookTitle']) || (data.bookTitle is string && data.bookTitle.size() <= 400))
+        && (!data.keys().hasAny(['title']) || (data.title is string && data.title.size() <= 400))
+        && (!data.keys().hasAny(['content']) || (data.content is string && data.content.size() <= 25000))
+        && (!data.keys().hasAny(['adminFeedback']) || (data.adminFeedback is string && data.adminFeedback.size() <= 5000));
+    }
+
+    // 2. Admin Registry
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && (request.auth.uid == adminId || isSystemAdmin());
+      allow list: if isSystemAdmin();
+      allow create, update: if isSystemAdmin() && isValidId(adminId);
+      allow delete: if isSystemAdmin() && isValidId(adminId);
+    }
+
+    // 3. Published Books (Công khai đọc cho học sinh; CHỈ Admin đã xác thực mới được đăng/sửa/xóa)
+    match /published_books/{bookId} {
+      allow get, list: if true;
+      allow create, update: if isSystemAdmin() && isValidId(bookId) && isValidPublishedBook(request.resource.data);
+      allow delete: if isSystemAdmin() && isValidId(bookId);
+
+      match /chapters/{chapterId} {
+        allow get, list: if true;
+        allow create, update: if isSystemAdmin() && isValidId(chapterId)
+          && request.resource.data.content is string
+          && request.resource.data.content.size() <= 900000;
+        allow delete: if isSystemAdmin() && isValidId(chapterId);
+      }
+    }
+
+    // 4. Admin Authoring Drafts & Chapters (Restricted strictly to Admin)
+    match /admin_book_drafts/{bookId} {
+      allow get, list: if isSystemAdmin();
+      allow create, update: if isSystemAdmin() && isValidId(bookId)
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 500;
+      allow delete: if isSystemAdmin() && isValidId(bookId);
+
+      match /chapters/{chapterId} {
+        allow get, list: if isSystemAdmin();
+        allow create, update: if isSystemAdmin() && isValidId(chapterId)
+          && request.resource.data.content is string
+          && request.resource.data.content.size() <= 900000;
+        allow delete: if isSystemAdmin() && isValidId(chapterId);
+      }
+    }
+
+    // 5. Async Conversion Jobs (Restricted strictly to Admin)
+    match /conversion_jobs/{jobId} {
+      allow get, list: if isSystemAdmin();
+      allow create, update, delete: if isSystemAdmin() && isValidId(jobId);
+    }
+
+    // 6. User Profiles & Per-User Reading Progress (Giữ luồng học sinh; chặn tự nâng quyền admin & khóa xóa)
+    match /users/{userId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(userId) && isValidUserPayload(request.resource.data);
+      allow delete: if isOwner(userId) || isSystemAdmin();
+
+      match /reading_progress/{bookId} {
+        allow get, list: if true;
+        allow create, update: if isValidId(bookId);
+        allow delete: if isOwner(userId) || isSystemAdmin();
+      }
+    }
+
+    // 7. Hồ sơ Đăng ký Thực nghiệm KHKT (Học sinh đăng ký/cập nhật; CHỈ Admin được xóa)
+    match /khkt_registrations/{registrationId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(registrationId) && isValidKhktRegistration(request.resource.data);
+      allow delete: if isSystemAdmin() && isValidId(registrationId);
+    }
+
+    // 8. Hồ sơ Phiên Đọc Sách Giấy & Minh Chứng Xác Minh AI (Học sinh nộp; CHỈ Admin được xóa)
+    match /paper_reading_sessions/{sessionId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(sessionId) && isValidPaperSession(request.resource.data);
+      allow delete: if isSystemAdmin() && isValidId(sessionId);
+    }
+
+    // 9. Lịch sử Phiên Đọc Sách Trực Tuyến & Bài Thi Quiz Toàn Hệ Thống (Học sinh ghi; CHỈ Admin được xóa)
+    match /reading_sessions/{sessionId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(sessionId) && isValidReadingSession(request.resource.data);
+      allow delete: if isSystemAdmin() && isValidId(sessionId);
+    }
+
+    // 10. Nhật ký Đọc sách (Học sinh viết - Giáo viên/Admin đọc và phản hồi; khóa xóa cho Admin hoặc chủ sở hữu đã đăng nhập)
+    match /reading_journals/{journalId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(journalId) && isValidReadingJournal(request.resource.data);
+      allow delete: if isValidId(journalId) && (
+        isSystemAdmin() ||
+        (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+    }
+  }
+}

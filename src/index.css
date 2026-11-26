@@ -1,0 +1,497 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-serif: 'Literata', 'Merriweather', Georgia, 'Times New Roman', serif;
+
+  /* Forest Green Academic Design System Tokens (#1B4332 / #2D6A4F on #FAFAFA) */
+  --color-amber-50: #F2F9F5;
+  --color-amber-100: #D8F3DC;
+  --color-amber-200: #B7E4C7;
+  --color-amber-300: #74C69D;
+  --color-amber-400: #52B788;
+  --color-amber-500: #40916C;
+  --color-amber-600: #2D6A4F; /* Interactive Forest Green */
+  --color-amber-700: #1B4332; /* Primary Deep Forest Green */
+  --color-amber-800: #143627;
+  --color-amber-900: #1B4332; /* Primary Deep Forest Green */
+  --color-amber-950: #081C15;
+
+  /* Porcelain & Neutral Scale for Forest Green Academic */
+  --color-stone-50: #FAFAFA;  /* Canvas Background (Porcelain White #FAFAFA) */
+  --color-stone-100: #F4F6F5; /* Muted Surface */
+  --color-stone-200: #E5E7EB; /* Subtle Hairline Border */
+  --color-stone-300: #D1D5DB;
+  --color-stone-400: #9CA3AF;
+  --color-stone-500: #6B7280;
+  --color-stone-600: #4B5563; /* Text Secondary */
+  --color-stone-700: #374151;
+  --color-stone-800: #1F2937;
+  --color-stone-900: #111827; /* Text Primary */
+  --color-stone-950: #030712;
+}
+
+/* 1. Xanh lá tri thức (Forest Green Academic #1B4332 / #2D6A4F - Mặc định) */
+:root,
+:root[data-accent="emerald"] {
+  --color-amber-50: #F2F9F5;
+  --color-amber-100: #D8F3DC;
+  --color-amber-200: #B7E4C7;
+  --color-amber-300: #74C69D;
+  --color-amber-400: #52B788;
+  --color-amber-500: #40916C;
+  --color-amber-600: #2D6A4F;
+  --color-amber-700: #1B4332;
+  --color-amber-800: #143627;
+  --color-amber-900: #1B4332;
+  --color-amber-950: #081C15;
+
+  --theme-primary: #1B4332;
+  --theme-interactive: #2D6A4F;
+  --theme-primary-light: #D8F3DC;
+  --theme-ring-color: #2D6A4F;
+  --app-bg-light: #FAFAFA;
+  --surface-card: #FFFFFF;
+  --border-subtle: #E5E7EB;
+}
+
+/* 2. Xanh dương học thuật (Academic Blue #1E3A8A / #2563EB) */
+:root[data-accent="blue"] {
+  --color-amber-50: #EFF6FF;
+  --color-amber-100: #DBEAFE;
+  --color-amber-200: #BFDBFE;
+  --color-amber-300: #93C5FD;
+  --color-amber-400: #60A5FA;
+  --color-amber-500: #3B82F6;
+  --color-amber-600: #2563EB;
+  --color-amber-700: #1D4ED8;
+  --color-amber-800: #1E40AF;
+  --color-amber-900: #1E3A8A;
+  --color-amber-950: #172554;
+
+  --theme-primary: #1E3A8A;
+  --theme-interactive: #2563EB;
+  --theme-primary-light: #EFF6FF;
+  --theme-ring-color: #2563EB;
+  --app-bg-light: #FAFAFA;
+}
+
+/* 3. Tím hoàng gia (Royal Purple) */
+:root[data-accent="purple"] {
+  --color-amber-50: #F5F3FF;
+  --color-amber-100: #EDE9FE;
+  --color-amber-200: #DDD6FE;
+  --color-amber-300: #C4B5FD;
+  --color-amber-400: #A78BFA;
+  --color-amber-500: #8B5CF6;
+  --color-amber-600: #7C3AED;
+  --color-amber-700: #6D28D9;
+  --color-amber-800: #5B21B6;
+  --color-amber-900: #4C1D95;
+  --color-amber-950: #2E1065;
+
+  --theme-primary: #4C1D95;
+  --theme-interactive: #7C3AED;
+  --theme-primary-light: #F5F3FF;
+  --theme-ring-color: #7C3AED;
+  --app-bg-light: #F8FAFC;
+}
+
+/* 4. Cam ấm áp (Warm Amber) */
+:root[data-accent="amber"] {
+  --color-amber-50: #FFFBEB;
+  --color-amber-100: #FEF3C7;
+  --color-amber-200: #FDE68A;
+  --color-amber-300: #FCD34D;
+  --color-amber-400: #FBBF24;
+  --color-amber-500: #F59E0B;
+  --color-amber-600: #D97706;
+  --color-amber-700: #B45309;
+  --color-amber-800: #92400E;
+  --color-amber-900: #78350F;
+  --color-amber-950: #451A03;
+
+  --theme-primary: #78350F;
+  --theme-interactive: #D97706;
+  --theme-primary-light: #FFFBEB;
+  --theme-ring-color: #D97706;
+  --app-bg-light: #F8FAFC;
+}
+
+/* 5. Đỏ hồng ngọc (Ruby Rose) */
+:root[data-accent="rose"] {
+  --color-amber-50: #FFF1F2;
+  --color-amber-100: #FFE4E6;
+  --color-amber-200: #FECDD3;
+  --color-amber-300: #FDA4AF;
+  --color-amber-400: #FB7185;
+  --color-amber-500: #F43F5E;
+  --color-amber-600: #E11D48;
+  --color-amber-700: #BE123C;
+  --color-amber-800: #9F1239;
+  --color-amber-900: #881337;
+  --color-amber-950: #4C0519;
+
+  --theme-primary: #881337;
+  --theme-interactive: #E11D48;
+  --theme-primary-light: #FFF1F2;
+  --theme-ring-color: #E11D48;
+  --app-bg-light: #F8FAFC;
+}
+
+/* 6. Xanh đại dương (Ocean Cyan) */
+:root[data-accent="cyan"] {
+  --color-amber-50: #F0F9FF;
+  --color-amber-100: #E0F2FE;
+  --color-amber-200: #BAE6FD;
+  --color-amber-300: #7DD3FC;
+  --color-amber-400: #38BDF8;
+  --color-amber-500: #0EA5E9;
+  --color-amber-600: #0284C7;
+  --color-amber-700: #0369A1;
+  --color-amber-800: #075985;
+  --color-amber-900: #0C4A6E;
+  --color-amber-950: #082F49;
+
+  --theme-primary: #0C4A6E;
+  --theme-interactive: #0284C7;
+  --theme-primary-light: #F0F9FF;
+  --theme-ring-color: #0284C7;
+  --app-bg-light: #F8FAFC;
+}
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+    -webkit-tap-highlight-color: transparent;
+  }
+  
+  body {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--app-bg-light, #F8FAFC);
+    color: #0F172A;
+    overflow-x: hidden;
+  }
+
+  .dark body {
+    background-color: #0F172A;
+    color: #F8FAFC;
+  }
+}
+
+/* ============================================================================
+   1. ATMOSPHERIC BACKGROUND BLOBS & KEYFRAME ANIMATIONS
+   ============================================================================ */
+@keyframes floatAmbientSlow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  33% {
+    transform: translate3d(28px, -22px, 0) scale(1.06);
+  }
+  66% {
+    transform: translate3d(-20px, 18px, 0) scale(0.96);
+  }
+}
+
+@keyframes floatAmbientReverse {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-32px, 24px, 0) scale(1.08);
+  }
+}
+
+.ambient-blob-primary {
+  animation: floatAmbientSlow 18s ease-in-out infinite;
+  will-change: transform;
+}
+
+.ambient-blob-secondary {
+  animation: floatAmbientReverse 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-blob-primary,
+  .ambient-blob-secondary {
+    animation: none;
+  }
+}
+
+/* ============================================================================
+   2. IMMERSIVE GLASSMORPHISM & DEPTH SURFACES
+   ============================================================================ */
+.glass-editorial-card {
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  background-color: rgba(255, 255, 255, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 20px 25px -5px rgba(226, 232, 240, 0.55),
+    0 8px 10px -6px rgba(226, 232, 240, 0.45),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.85);
+}
+
+.dark .glass-editorial-card {
+  background-color: rgba(15, 23, 42, 0.78);
+  border-color: rgba(148, 163, 184, 0.18);
+  box-shadow:
+    0 20px 25px -5px rgba(2, 6, 23, 0.55),
+    0 8px 10px -6px rgba(2, 6, 23, 0.4),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+.editorial-card,
+.modern-card-shadow {
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow:
+    0 20px 25px -5px rgba(226, 232, 240, 0.50),
+    0 8px 10px -6px rgba(226, 232, 240, 0.40),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.75);
+}
+
+.dark .editorial-card,
+.dark .modern-card-shadow {
+  box-shadow:
+    0 20px 25px -5px rgba(2, 6, 23, 0.55),
+    0 8px 10px -6px rgba(2, 6, 23, 0.40),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+.modern-card-shadow:hover {
+  box-shadow:
+    0 25px 50px -12px rgba(37, 99, 235, 0.14),
+    0 12px 24px -8px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.95);
+}
+
+/* ============================================================================
+   3. 3D BOOK SPINE & GLOW PROGRESS BAR
+   ============================================================================ */
+.book-spine-shadow {
+  box-shadow:
+    inset 6px 0 12px -2px rgba(15, 23, 42, 0.38),
+    inset 2px 0 3px 0 rgba(255, 255, 255, 0.42),
+    inset -1px 0 2px 0 rgba(15, 23, 42, 0.15);
+}
+
+.book-cover-3d-elevation {
+  box-shadow:
+    -4px 8px 20px -4px rgba(15, 23, 42, 0.22),
+    0 4px 10px -2px rgba(30, 58, 138, 0.12);
+}
+
+.glow-progress-fill {
+  background: linear-gradient(90deg, #2563EB 0%, #4F46E5 50%, #06B6D4 100%);
+  box-shadow: 0 0 12px rgba(37, 99, 235, 0.48), 0 0 4px rgba(6, 182, 212, 0.55);
+}
+
+/* ============================================================================
+   4. ROYAL & MODERN TYPOGRAPHY (Literata + Plus Jakarta Sans)
+   ============================================================================ */
+.typo-display-heading {
+  font-family: 'Literata', 'Merriweather', Georgia, serif;
+  font-size: clamp(1.65rem, 2.5vw, 2.15rem);
+  line-height: 1.24;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+.typo-section-heading {
+  font-family: 'Literata', 'Merriweather', Georgia, serif;
+  font-size: 19px;
+  line-height: 1.35;
+  font-weight: 700;
+}
+
+.typo-card-title {
+  font-family: 'Literata', 'Merriweather', Georgia, serif;
+  font-size: 15.5px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+
+.typo-body-reading {
+  font-family: 'Literata', 'Merriweather', Georgia, serif;
+  font-size: 16px;
+  line-height: 1.72;
+  font-weight: 400;
+}
+
+.typo-caption-meta {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+/* Safe area padding for iOS/Android Bottom Tab Bar */
+.pb-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Hide scrollbars on horizontal filter strips and navbars while keeping touch scroll */
+.scrollbar-none,
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Beautiful Vietnamese-optimized book reader typography */
+.font-serif-reading, .font-literata-reading {
+  font-family: 'Literata', 'Merriweather', Georgia, serif;
+  line-height: 1.75;
+  letter-spacing: normal;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+}
+
+.font-sans-reading, .font-bevietnam-reading {
+  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  line-height: 1.75;
+  letter-spacing: normal;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+}
+
+.font-lora-reading {
+  font-family: 'Literata', 'Merriweather', Georgia, serif;
+  line-height: 1.75;
+  letter-spacing: normal;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+}
+
+.font-merriweather-reading {
+  font-family: 'Merriweather', 'Literata', Georgia, serif;
+  line-height: 1.8;
+  letter-spacing: normal;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+.font-notoserif-reading {
+  font-family: 'Literata', 'Merriweather', Georgia, serif;
+  line-height: 1.75;
+  letter-spacing: normal;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+}
+
+/* Vietnamese typesetting styles: Không cắt dấu, không giãn chữ tùy tiện */
+.vietnamese-typeset {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
+  -webkit-hyphens: none;
+  letter-spacing: normal;
+  word-spacing: normal;
+}
+
+.reading-indent p {
+  text-indent: 1.5em;
+}
+
+.reading-justify {
+  text-align: justify;
+  text-justify: inter-word;
+  text-align-last: left;
+  -webkit-hyphens: none;
+  hyphens: none;
+}
+
+/* Book page shadow mimicking physical paper weight and binding */
+.book-page-elevation {
+  box-shadow: 0 2px 12px -2px rgba(15, 23, 42, 0.05), 0 1px 3px 0 rgba(15, 23, 42, 0.03);
+}
+
+.dark .book-page-elevation {
+  box-shadow: 0 4px 24px -2px rgba(0, 0, 0, 0.35), 0 1px 4px 0 rgba(0, 0, 0, 0.2);
+}
+
+/* Soft paper texture hint */
+.bg-cream-paper {
+  background-color: #FAF7F2;
+}
+
+.bg-sepia-paper {
+  background-color: #F3ECE0;
+}
+
+.bg-midnight-paper {
+  background-color: #151518;
+}
+
+.bg-nordic-paper {
+  background-color: #0E1420;
+}
+
+/* Custom scrollbars for clean reader look */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}
+
+/* PDF.js Page Canvas & TextLayer Styles */
+.pdf-page-wrapper {
+  position: relative;
+  display: inline-block;
+  user-select: text;
+  box-shadow: 0 2px 12px -2px rgba(15, 23, 42, 0.08), 0 1px 4px -1px rgba(15, 23, 42, 0.04);
+}
+
+.pdf-page-wrapper canvas {
+  display: block;
+}
+
+.pdf-page-wrapper .textLayer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+  z-index: 5;
+  pointer-events: auto;
+}
+
+.pdf-page-wrapper .textLayer span,
+.pdf-page-wrapper .textLayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.pdf-page-wrapper .textLayer ::selection {
+  background: rgba(37, 99, 235, 0.24);
+  color: transparent;
+}

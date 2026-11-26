@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <script>
+      (function () {
+        try {
+          if (typeof window !== "undefined" && typeof window.globalThis === "undefined") {
+            window.globalThis = window;
+          }
+
+          // 1. Polyfill Promise.withResolvers (bắt buộc cho iOS Safari < 17.4 & Android WebView cũ)
+          if (typeof Promise !== "undefined" && typeof Promise.withResolvers !== "function") {
+            Promise.withResolvers = function () {
+              var resolve, reject;
+              var promise = new Promise(function (res, rej) {
+                resolve = res;
+                reject = rej;
+              });
+              return { promise: promise, resolve: resolve, reject: reject };
+            };
+          }
+
+          // 2. Polyfill Object.hasOwn
+          if (typeof Object.hasOwn !== "function") {
+            Object.hasOwn = function (obj, prop) {
+              if (obj == null) {
+                throw new TypeError("Cannot convert undefined or null to object");
+              }
+              return Object.prototype.hasOwnProperty.call(Object(obj), prop);
+            };
+          }
+
+          // 3. Polyfill Array.prototype.at & String.prototype.at
+          if (typeof Array.prototype.at !== "function") {
+            Object.defineProperty(Array.prototype, "at", {
+              value: function (n) {
+                n = Math.trunc(n) || 0;
+                if (n < 0) n += this.length;
+                if (n < 0 || n >= this.length) return undefined;
+                return this[n];
+              },
+              writable: true,
+              configurable: true,
+            });
+          }
+          if (typeof String.prototype.at !== "function") {
+            Object.defineProperty(String.prototype, "at", {
+              value: function (n) {
+                n = Math.trunc(n) || 0;
+                if (n < 0) n += this.length;
+                if (n < 0 || n >= this.length) return undefined;
+                return String(this).charAt(n);
+              },
+              writable: true,
+              configurable: true,
+            });
+          }
+
+          // 4. Polyfill String.prototype.replaceAll
+          if (typeof String.prototype.replaceAll !== "function") {
+            Object.defineProperty(String.prototype, "replaceAll", {
+              value: function (search, replacement) {
+                var target = String(this);
+                if (search instanceof RegExp) {
+                  if (!search.global) {
+                    throw new TypeError("String.prototype.replaceAll called with a non-global RegExp");
+                  }
+                  return target.replace(search, replacement);
+                }
+                return target.split(String(search)).join(String(replacement));
+              },
+              writable: true,
+              configurable: true,
+            });
+          }
+
+          // 5. Polyfill window.DOMMatrix (tránh lỗi crash trên WebView cũ hoặc khi khởi tạo canvas/PDF)
+          if (typeof window !== "undefined" && typeof window.DOMMatrix === "undefined") {
+            var FallbackMatrix =
+              window.WebKitCSSMatrix ||
+              window.MSCSSMatrix ||
+              function () {
+                this.a = 1;
+                this.b = 0;
+                this.c = 0;
+                this.d = 1;
+                this.e = 0;
+                this.f = 0;
+                this.is2D = true;
+                this.isIdentity = true;
+              };
+            window.DOMMatrix = FallbackMatrix;
+          }
+
+          // 6. Polyfill window.requestIdleCallback & cancelIdleCallback (Safari iOS không hỗ trợ mặc định)
+          if (typeof window !== "undefined" && typeof window.requestIdleCallback !== "function") {
+            window.requestIdleCallback = function (cb) {
+              var start = Date.now();
+              return window.setTimeout(function () {
+                cb({
+                  didTimeout: false,
+                  timeRemaining: function () {
+                    return Math.max(0, 50 - (Date.now() - start));
+                  },
+                });
+              }, 1);
+            };
+          }
+          if (typeof window !== "undefined" && typeof window.cancelIdleCallback !== "function") {
+            window.cancelIdleCallback = function (id) {
+              window.clearTimeout(id);
+            };
+          }
+
+          // 7. Polyfill window.structuredClone
+          if (typeof window !== "undefined" && typeof window.structuredClone !== "function") {
+            window.structuredClone = function (val) {
+              try {
+                return JSON.parse(JSON.stringify(val));
+              } catch (e) {
+                return val;
+              }
+            };
+          }
+
+          // 8. Mock an toàn cho window.Notification trên iOS Safari / In-App Browser
+          if (typeof window !== "undefined" && typeof window.Notification === "undefined") {
+            var SafeNotification = function () {};
+            SafeNotification.permission = "denied";
+            SafeNotification.requestPermission = function (cb) {
+              if (typeof cb === "function") cb("denied");
+              return Promise.resolve("denied");
+            };
+            window.Notification = SafeNotification;
+          }
+        } catch (polyfillErr) {
+          console.warn("Polyfill init warning:", polyfillErr);
+        }
+
+        // ======================================================================
+        // BỘ KHỞI ĐỘNG TỰ CỨU HỘ (BOOTLOADER SELF-HEALING) CHỐNG MÀN HÌNH ĐEN/TRẮNG
+        // ======================================================================
+        window.__READPLUS_MOUNTED__ = false;
+
+        window.__readplusAutoRepairAndReload = function () {
+          try {
+            if (window.localStorage) {
+              var keysToRemove = [];
+              for (var i = 0; i < window.localStorage.length; i++) {
+                var k = window.localStorage.key(i);
+                if (!k) continue;
+                var val = window.localStorage.getItem(k);
+                if (!val) continue;
+                var trimmed = val.trim();
+                if (
+                  trimmed.charAt(0) === "{" ||
+                  trimmed.charAt(0) === "[" ||
+                  k.toLowerCase().indexOf("json") !== -1
+                ) {
+                  try {
+                    JSON.parse(val);
+                  } catch (parseErr) {
+                    keysToRemove.push(k);
+                  }
+                }
+              }
+              for (var j = 0; j < keysToRemove.length; j++) {
+                window.localStorage.removeItem(keysToRemove[j]);
+              }
+            }
+            if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker
+                .getRegistrations()
+                .then(function (regs) {
+                  return Promise.all(
+                    regs.map(function (r) {
+                      return r.unregister();
+                    })
+                  );
+                })
+                .catch(function () {})
+                .finally(function () {
+                  window.location.reload();
+                });
+              return;
+            }
+            window.location.reload();
+          } catch (cleanErr) {
+            window.location.reload();
+          }
+        };
+
+        function isRootStillUnmounted() {
+          if (window.__READPLUS_MOUNTED__) return false;
+          var rootEl = document.getElementById("root");
+          if (!rootEl) return true;
+          if (rootEl.querySelector('[data-boot-placeholder="true"]')) return true;
+          return rootEl.children.length === 0;
+        }
+
+        function showBootRecoveryDialog(errorTitle, errorDetail) {
+          if (!isRootStillUnmounted()) return;
+          var rootEl = document.getElementById("root");
+          if (!rootEl) return;
+          if (document.getElementById("readplus-boot-recovery-card")) return;
+
+          var safeDetail = String(errorDetail || "Lỗi khởi tạo module trên trình duyệt di động").slice(0, 600);
+          rootEl.innerHTML =
+            '<div id="readplus-boot-recovery-card" style="min-height:100vh;background:#F4F9F5;color:#0F172A;display:flex;align-items:center;justify-content:center;padding:20px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;box-sizing:border-box;">' +
+            '<div style="max-width:460px;width:100%;background:#FFFFFF;border:2px solid #A7F3D0;border-radius:24px;padding:26px 22px;box-shadow:0 20px 40px rgba(20,61,41,0.12);text-align:center;">' +
+            '<div style="width:60px;height:60px;border-radius:18px;background:#1E5E3A;color:#FFFFFF;display:flex;align-items:center;justify-content:center;margin:0 auto 14px;font-weight:800;font-size:22px;letter-spacing:0.5px;">R+</div>' +
+            '<div style="display:inline-block;padding:4px 12px;border-radius:999px;background:#ECFDF5;color:#1E5E3A;font-size:11px;font-weight:800;letter-spacing:0.5px;border:1px solid #A7F3D0;margin-bottom:10px;">BỘ TỰ CỨU HỘ KHỞI ĐỘNG · READ+</div>' +
+            '<h2 style="margin:0 0 8px;font-size:20px;font-weight:800;color:#0F172A;">' +
+            (errorTitle || "Phát hiện xung đột bộ nhớ đệm trên trình duyệt") +
+            "</h2>" +
+            '<p style="margin:0 0 14px;font-size:13px;line-height:1.55;color:#475569;">Hệ thống đã ngăn chặn màn hình đen/trắng. Bấm nút bên dưới để tự động làm sạch dữ liệu lỗi (vẫn giữ nguyên tài khoản &amp; chuỗi đọc sách) và mở lại ứng dụng ngay.</p>' +
+            '<div style="background:#FFF1F2;border:1px solid #FECDD3;border-radius:14px;padding:10px 12px;text-align:left;margin-bottom:18px;max-height:130px;overflow:auto;">' +
+            '<div style="font-size:11px;font-weight:700;color:#BE123C;margin-bottom:4px;">Chi tiết kỹ thuật:</div>' +
+            '<div style="font-size:11px;font-family:monospace;color:#881337;word-break:break-word;line-height:1.4;">' +
+            safeDetail.replace(/</g, "&lt;").replace(/>/g, "&gt;") +
+            "</div>" +
+            "</div>" +
+            '<button type="button" onclick="window.__readplusAutoRepairAndReload()" style="width:100%;padding:15px 18px;border:none;border-radius:16px;background:#1E5E3A;color:#FFFFFF;font-size:14px;font-weight:800;cursor:pointer;box-shadow:0 8px 20px rgba(30,94,58,0.25);">Tự động Sửa lỗi &amp; Mở lại Ứng dụng</button>' +
+            "</div>" +
+            "</div>";
+        }
+
+        window.addEventListener(
+          "error",
+          function (event) {
+            if (!isRootStillUnmounted()) return;
+            var msg =
+              (event && event.message) ||
+              (event && event.error && event.error.message) ||
+              "Không thể tải tài nguyên khởi động (Script/Module Error)";
+            var sourceInfo =
+              event && event.filename
+                ? " [" + String(event.filename).split("/").pop() + ":" + (event.lineno || 0) + "]"
+                : "";
+            showBootRecoveryDialog(
+              "Không thể hoàn tất khởi động lần đầu",
+              msg + sourceInfo
+            );
+          },
+          true
+        );
+
+        window.addEventListener("unhandledrejection", function (event) {
+          if (!isRootStillUnmounted()) return;
+          var reason = event && event.reason;
+          var msg =
+            (reason && (reason.message || reason.stack)) ||
+            String(reason || "Unhandled Promise Rejection khi nạp module");
+          if (/ResizeObserver|fetch|network|aborted|firebase/i.test(msg)) {
+            return;
+          }
+          showBootRecoveryDialog("Phát hiện lỗi bất đồng bộ khi khởi tạo", msg);
+        });
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="READ+" />
+    <title>READ+ Không Gian Đọc Số</title>
+    <meta name="description" content="Ứng dụng đọc sách thông minh tích hợp trợ lý AI Gemini: Tóm tắt chương, hỏi đáp với sách, giải nghĩa từ vựng, gợi ý và theo dõi tiến độ đọc." />
+    <meta property="og:title" content="READ+ Không Gian Đọc Số" />
+    <meta property="og:description" content="Ứng dụng đọc sách thông minh tích hợp trợ lý AI Gemini: Tóm tắt chương, hỏi đáp với sách, giải nghĩa từ vựng, gợi ý và theo dõi tiến độ đọc." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#143d29" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400..700;1,7..72,400..700&family=Merriweather:ital,wght@0,300;0,400;0,700;1,400&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&subset=vietnamese,latin,latin-ext&display=swap" rel="stylesheet" />
+    <style>
+      a[href*="netlify.com"] {
+        display: none !important;
+      }
+      @keyframes readplusPulseBar {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(250%); }
+      }
+    </style>
+  </head>
+  <body class="antialiased bg-[#F8FAFC] text-[#0F172A] selection:bg-blue-100 selection:text-blue-900 dark:bg-[#0F172A] dark:text-[#F8FAFC]">
+    <div id="root">
+      <div
+        data-boot-placeholder="true"
+        style="min-height:100vh;background:linear-gradient(145deg,#F4F9F5 0%,#E6F4EA 100%);color:#0F172A;display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;box-sizing:border-box;"
+      >
+        <div
+          style="max-width:420px;width:100%;background:#FFFFFF;border:1px solid #BBF7D0;border-radius:24px;padding:28px 24px;box-shadow:0 16px 36px rgba(20,61,41,0.10);text-align:center;"
+        >
+          <div
+            style="width:56px;height:56px;border-radius:16px;background:#1E5E3A;color:#FFFFFF;display:flex;align-items:center;justify-content:center;margin:0 auto 14px;font-weight:800;font-size:22px;box-shadow:0 6px 16px rgba(30,94,58,0.25);"
+          >
+            R+
+          </div>
+          <h1 style="margin:0 0 8px;font-size:18px;font-weight:800;color:#143D29;">
+            Đang khởi tạo không gian đọc sách READ+...
+          </h1>
+          <p style="margin:0 0 16px;font-size:13px;line-height:1.5;color:#475569;">
+            Hệ thống đang chuẩn bị Tủ sách số, Bộ đếm thời gian và Trợ lý đọc sách cho thiết bị của bạn.
+          </p>
+          <div
+            style="width:100%;height:6px;background:#E2E8F0;border-radius:999px;overflow:hidden;position:relative;margin-bottom:16px;"
+          >
+            <div
+              style="width:45%;height:100%;background:linear-gradient(90deg,#1E5E3A,#34D399);border-radius:999px;animation:readplusPulseBar 1.4s infinite ease-in-out;"
+            ></div>
+          </div>
+          <button
+            type="button"
+            onclick="window.__readplusAutoRepairAndReload && window.__readplusAutoRepairAndReload()"
+            style="padding:10px 16px;border-radius:12px;border:1px solid #CBD5E1;background:#F8FAFC;color:#334155;font-size:12px;font-weight:700;cursor:pointer;"
+          >
+            Mạng chậm? Bấm để Tự động Sửa lỗi &amp; Mở lại
+          </button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

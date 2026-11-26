@@ -1,0 +1,10 @@
+{
+  "name": "READ+ Không Gian Đọc Số",
+  "description": "Ứng dụng đọc sách thông minh tích hợp trợ lý AI Gemini: Tóm tắt chương, hỏi đáp với sách, giải nghĩa từ vựng, gợi ý và theo dõi tiến độ đọc.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
