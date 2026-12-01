@@ -144,10 +144,17 @@ export const LoginCard: React.FC<AuthCardProps> = ({
     loginAsGuest,
     updateProfile,
     changePassword,
+    changeRequiredPassword,
     sendPasswordReset,
     signOut,
     clearAuthMessages,
   } = useAuth();
+
+  // Forced first-login password change for the shared initial password.
+  const [forcedPassword, setForcedPassword] = useState("");
+  const [forcedConfirm, setForcedConfirm] = useState("");
+  const [forcedFeedback, setForcedFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const mustChangePassword = Boolean(user?.mustChangePassword);
 
   const [activeTab, setActiveTab] = useState<"login" | "register" | "profile">("login");
 
@@ -378,6 +385,28 @@ export const LoginCard: React.FC<AuthCardProps> = ({
     }
   };
 
+  const handleForcedPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForcedFeedback(null);
+    if (forcedPassword.length < 8) {
+      setForcedFeedback({ type: "error", text: "Mật khẩu mới phải có ít nhất 8 ký tự." });
+      return;
+    }
+    if (forcedPassword !== forcedConfirm) {
+      setForcedFeedback({ type: "error", text: "Xác nhận mật khẩu không khớp." });
+      return;
+    }
+    const res = await changeRequiredPassword(forcedPassword);
+    if (res.success) {
+      setForcedFeedback({ type: "success", text: res.message || "Đã đổi mật khẩu." });
+      setForcedPassword("");
+      setForcedConfirm("");
+      onSuccess?.();
+    } else {
+      setForcedFeedback({ type: "error", text: res.error || "Không thể đổi mật khẩu." });
+    }
+  };
+
   const handleQuickGuest = () => {
     clearAuthMessages();
     loginAsGuest();
@@ -465,9 +494,74 @@ export const LoginCard: React.FC<AuthCardProps> = ({
         </AnimatePresence>
 
         {/* ===================================================================
-            CASE 1: ĐÃ ĐĂNG NHẬP — MODAL "HỒ SƠ CÁ NHÂN & CÀI ĐẶT TÀI KHOẢN"
+            CASE 0: BẮT BUỘC ĐỔI MẬT KHẨU LẦN ĐẦU (mật khẩu chung readplus2026)
            =================================================================== */}
-        {isAuthenticated && user ? (
+        {isAuthenticated && user && mustChangePassword ? (
+          <form onSubmit={handleForcedPasswordSubmit} className="space-y-3.5">
+            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-start gap-2">
+              <KeyRound className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200">
+                <span className="font-bold block mb-1">Vui lòng đổi mật khẩu trước khi tiếp tục</span>
+                Bạn đang dùng mật khẩu dùng chung. Hãy đặt mật khẩu riêng (tối thiểu 8 ký tự) để bảo vệ dữ liệu đọc của mình.
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-stone-700 dark:text-slate-300 mb-1.5">Mật khẩu mới</label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={forcedPassword}
+                  onChange={(e) => setForcedPassword(e.target.value)}
+                  placeholder="Từ 8 ký tự trở lên..."
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/80 text-xs sm:text-sm text-stone-900 dark:text-white focus:outline-none focus:border-[#2D6A4F]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-stone-700 dark:text-slate-300 mb-1.5">Xác nhận mật khẩu mới</label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={forcedConfirm}
+                  onChange={(e) => setForcedConfirm(e.target.value)}
+                  placeholder="Nhập lại mật khẩu mới..."
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/80 text-xs sm:text-sm text-stone-900 dark:text-white focus:outline-none focus:border-[#2D6A4F]"
+                />
+              </div>
+            </div>
+
+            {forcedFeedback && (
+              <div className={`p-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 ${
+                forcedFeedback.type === "success"
+                  ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-[#1B4332] dark:text-emerald-300"
+                  : "bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+              }`}>
+                {forcedFeedback.type === "success" ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                <span>{forcedFeedback.text}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={Boolean(isAuthProcessing)}
+              className="w-full py-3 px-4 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60"
+            >
+              {isAuthProcessing === "email" ? (<><Loader2 className="w-4 h-4 animate-spin" /><span>Đang cập nhật...</span></>) : (<span>Đổi mật khẩu và tiếp tục</span>)}
+            </button>
+
+            <button type="button" onClick={() => signOut()} className="w-full py-2 text-[11px] font-semibold text-stone-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400">
+              Đăng xuất
+            </button>
+          </form>
+        ) : isAuthenticated && user ? (
           <div className="space-y-4">
             {/* User Summary Card */}
             <div className="p-4 rounded-2xl bg-[#F2F9F5] dark:bg-slate-800/90 border border-[#74C69D]/60 dark:border-emerald-700/50 space-y-3">

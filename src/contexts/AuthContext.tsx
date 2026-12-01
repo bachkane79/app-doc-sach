@@ -23,6 +23,7 @@ export interface AuthenticatedUserProfile {
   preferredTheme?: "light" | "dark" | "sepia";
   provider: "email" | "guest";
   lastLoginAt?: string;
+  mustChangePassword?: boolean;
 }
 
 export type SocialProfile = AuthenticatedUserProfile;
@@ -75,6 +76,9 @@ export interface AuthContextType {
   }) => Promise<{ success: boolean; error?: string }>;
   changePassword: (
     currentPassword: string,
+    newPassword: string
+  ) => Promise<{ success: boolean; message?: string; error?: string }>;
+  changeRequiredPassword: (
     newPassword: string
   ) => Promise<{ success: boolean; message?: string; error?: string }>;
   sendPasswordReset: (
@@ -145,6 +149,10 @@ export const AuthProvider: React.FC<{children:React.ReactNode}> = ({children}) =
       setReadingProgressMap(Object.fromEntries(progress.map(item=>[String(item.bookId),item as unknown as ReadingProgressRecord])));
     }
   },[]);
+  // Keep the account modal open until a flagged user replaces the shared password.
+  useEffect(()=>{
+    if(user?.mustChangePassword) setIsLoginModalOpen(true);
+  },[user?.mustChangePassword]);
   useEffect(()=>{
     let cancelled=false;
     safeRemoveStorageItem("readplus_firebase_local_accounts_v1"); // Remove legacy plaintext password caches.
@@ -201,6 +209,15 @@ export const AuthProvider: React.FC<{children:React.ReactNode}> = ({children}) =
     try{const data=await authRequest("/api/auth/change-password",{currentPassword,newPassword});if(data.token&&user){persist(user,data.token);setToken(data.token);}return {success:true,message:"Đã đổi mật khẩu."};}
     catch(error:any){return {success:false,error:error.message};}finally{setIsAuthProcessing(null);}
   },[user]);
+  const changeRequiredPassword = useCallback(async(newPassword:string)=>{
+    setIsAuthProcessing("email");
+    try{
+      const data=await authRequest("/api/auth/change-password-required",{newPassword});
+      if(data.user){const profile=normalizeProfile(data.user);persist(profile,data.token||token);setUser(profile);}
+      if(data.token)setToken(data.token);
+      return {success:true,message:"Đã đổi mật khẩu."};
+    }catch(error:any){return {success:false,error:error.message};}finally{setIsAuthProcessing(null);}
+  },[token]);
   const sendPasswordReset = useCallback(async(_email:string)=>({success:false,error:"Vui lòng liên hệ quản trị viên để khôi phục mật khẩu tài khoản."}),[]);
   const syncBookReadingProgress = useCallback(async(bookId:string,currentPage:number,progressPercentage:number)=>{
     if(!user)return;
@@ -219,7 +236,7 @@ export const AuthProvider: React.FC<{children:React.ReactNode}> = ({children}) =
     studentApprovalState:!user?null:user.role === "admin"?"admin":user.role === "guest"?"unregistered":"approved",
     readingProgressMap,isLoginModalOpen,openLoginModal,closeLoginModal:()=>setIsLoginModalOpen(false),clearAuthMessages,
     dismissStatusBanner:()=>setAuthStatusBanner(null),login,register,loginAsGuest,loginAsDemoReader:requirePasswordLogin,
-    loginAsDemoAdmin:requirePasswordLogin,loginAsAdminDirectly:requirePasswordLogin,updateProfile,changePassword,sendPasswordReset,
+    loginAsDemoAdmin:requirePasswordLogin,loginAsAdminDirectly:requirePasswordLogin,updateProfile,changePassword,changeRequiredPassword,sendPasswordReset,
     syncBookReadingProgress,logout:signOut,signOut,refreshAdminStatus:async()=>user?.role === "admin",getAdminAuthHeaders
   }}>{children}</AuthContext.Provider>;
 };

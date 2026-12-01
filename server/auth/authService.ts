@@ -19,6 +19,7 @@ export interface StoredUser {
   dailyReadingGoalMinutes: number;
   preferredTheme: "light" | "dark" | "sepia";
   isBanned?: boolean;
+  mustChangePassword?: boolean;
   createdAt: string;
   lastLoginAt: string;
 }
@@ -36,6 +37,7 @@ export interface PublicUserProfile {
   dailyReadingGoalMinutes: number;
   preferredTheme: "light" | "dark" | "sepia";
   isBanned: boolean;
+  mustChangePassword: boolean;
   createdAt: string;
   lastLoginAt: string;
 }
@@ -127,6 +129,7 @@ export function toPublicUser(user: StoredUser): PublicUserProfile {
     dailyReadingGoalMinutes: user.dailyReadingGoalMinutes ?? 20,
     preferredTheme: user.preferredTheme || "sepia",
     isBanned: Boolean(user.isBanned),
+    mustChangePassword: Boolean(user.mustChangePassword),
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
   };
@@ -426,6 +429,29 @@ export function registerAuthRoutes(app: any): void {
     }
   }));
 
+  // 2b. POST /api/auth/change-password-required
+  // Lets a signed-in user who was flagged replace the shared initial password.
+  app.post("/api/auth/change-password-required", asyncRoute(async (req: Request, res: Response) => {
+    const authenticated = (await extractAuthenticatedUser(req));
+    if (!authenticated) return res.status(401).json({ success: false, error: "Vui lòng đăng nhập." });
+    const { newPassword } = req.body || {};
+    if (typeof newPassword !== "string" || newPassword.length < 8) {
+      return res.status(400).json({ success: false, error: "Mật khẩu mới phải có ít nhất 8 ký tự." });
+    }
+    const users = (await loadUsers());
+    const user = users.find((item) => item.id === authenticated.id);
+    if (!user) return res.status(404).json({ success: false, error: "Không tìm thấy tài khoản." });
+    if (verifyPassword(newPassword, user.passwordHash, user.passwordSalt)) {
+      return res.status(400).json({ success: false, error: "Mật khẩu mới phải khác mật khẩu hiện tại." });
+    }
+    const { hash, salt } = hashPassword(newPassword);
+    user.passwordHash = hash;
+    user.passwordSalt = salt;
+    user.mustChangePassword = false;
+    await saveUsers(users);
+    return res.json({ success: true, token: createSessionToken(user), user: toPublicUser(user) });
+  }));
+
   // 3. GET /api/auth/me
   app.get("/api/auth/me", asyncRoute(async (req: Request, res: Response) => {
     const user = (await extractAuthenticatedUser(req));
@@ -451,9 +477,11 @@ export function registerAuthRoutes(app: any): void {
     const users=await loadUsers();
     const user=users.find(item=>item.id === authenticated.id);
     if (!user || !verifyPassword(String(currentPassword || ""),user.passwordHash,user.passwordSalt)) return res.status(403).json({success:false,error:"Mật khẩu hiện tại không chính xác."});
+    if (verifyPassword(newPassword,user.passwordHash,user.passwordSalt)) return res.status(400).json({success:false,error:"Mật khẩu mới phải khác mật khẩu hiện tại."});
     const {hash,salt}=hashPassword(newPassword);user.passwordHash=hash;user.passwordSalt=salt;
+    user.mustChangePassword=false;
     await saveUsers(users);
-    return res.json({success:true,token:createSessionToken(user)});
+    return res.json({success:true,token:createSessionToken(user),user:toPublicUser(user)});
   }));
 
   // 4. POST /api/auth/profile

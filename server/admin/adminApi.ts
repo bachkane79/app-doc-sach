@@ -332,6 +332,7 @@ adminRouter.get("/users", requireAdmin, asyncRoute(async (_req: AdminRequest, re
           readingStreak: Number(row.readingStreak) || 0,
           dailyReadingGoalMinutes: 20,
           preferredTheme: "light",
+          mustChangePassword: Boolean(row.mustChangePassword),
           isBanned: false,
           createdAt: String(row.createdAt || new Date().toISOString()),
           lastLoginAt: String(row.updatedAt || row.createdAt || new Date().toISOString()),
