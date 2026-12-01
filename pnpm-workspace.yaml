@@ -7,3 +7,13 @@ supportedArchitectures:
     - x64
   libc:
     - glibc
+
+# pnpm 10+ blocks dependency build scripts unless they are approved, and fails
+# the install with ERR_PNPM_IGNORED_BUILDS. esbuild, protobufjs and @firebase/util
+# all ship postinstall scripts, so the strict check is relaxed here to keep CI
+# installs (Netlify) reproducible.
+onlyBuiltDependencies:
+  - esbuild
+  - "@firebase/util"
+  - protobufjs
+strictDepBuilds: false
