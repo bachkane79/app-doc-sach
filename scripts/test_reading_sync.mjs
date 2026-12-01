@@ -98,7 +98,7 @@ console.log('PASS: late profile snapshots cannot regress streak; real gaps and e
 // Verify the SQL conflict expressions from the real repository with reordered checkpoints.
 const repository = source('../src/db/repository.ts');
 const sessionSource = repository.slice(repository.indexOf('export async function upsertReadingSession('),
-  repository.indexOf('export async function deleteReadingSession(')).replace('export async function', 'async function');
+  repository.indexOf('export async function saveReadingCheckpoint(')).replace('export async function', 'async function');
 const rows = new Map();
 const columns = Object.fromEntries(['id', 'minutes', 'pagesRead', 'timestampMs', 'rawPayload'].map((key) => [key, { column: key }]));
 const db = { insert: () => ({ values: (inserted) => ({ onConflictDoUpdate: ({ set }) => ({ returning: async () => {

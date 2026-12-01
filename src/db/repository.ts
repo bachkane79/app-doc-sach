@@ -1,3 +1,4 @@
+import { completedReadingMinutes } from "../utils/activeReadingTime.ts";
 import { resolveProfileStreak, sessionCreditDelta } from "./statsMerge.ts";
 import { eq, or, desc, ilike, sql } from "drizzle-orm";
 import { db } from "./index.ts";
@@ -726,6 +727,28 @@ export async function upsertReadingSession(
   }
 }
 
+export async function saveReadingCheckpoint(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const uid = cleanStr(payload.uid ?? payload.userId, 160);
+  const id = cleanStr(payload.id, 160);
+  const date = cleanStr(payload.dateIso, 20);
+  if (!uid || !id || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error("Thiếu tài khoản, mã phiên hoặc ngày đọc hợp lệ.");
+  }
+  const minutes = payload.elapsedSeconds !== undefined
+    ? completedReadingMinutes(Number(payload.elapsedSeconds)) : cleanInt(payload.minutes, 0, 90);
+  const pages = cleanInt(payload.pagesRead, 0, 300);
+  // This transaction also creates the session and its credit marker. A retry after
+  // a lost response uses the same ID and cannot increment the profile twice.
+  await upsertUserProfile(uid, {
+    creditSessionId: id, sessionTotalMinutes: minutes, sessionTotalPages: pages,
+    deltaDateKey: date, lastReadDate: date,
+    name: payload.userName, email: payload.userEmail,
+    cccdNumber: payload.cccdNumber, className: payload.studentClass,
+    bookId: payload.bookId, bookTitle: payload.bookTitle, author: payload.author,
+  }, { isAdmin: false });
+  return upsertReadingSession({ ...payload, id, uid, minutes, pagesRead: pages });
+}
+
 export async function deleteReadingSession(id: string): Promise<void> {
   try {
     await db.delete(readingSessions).where(eq(readingSessions.id, id));
@@ -777,10 +800,9 @@ export async function upsertPaperSession(
       `ps_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const now = new Date();
     const durationSeconds = cleanInt(payload.durationSeconds, 0, 86400);
-    const durationMinutes =
-      payload.durationMinutes !== undefined
-        ? cleanInt(payload.durationMinutes, 0, 720)
-        : Math.max(0, Math.round(durationSeconds / 60));
+    const durationMinutes = payload.durationSeconds !== undefined
+      ? completedReadingMinutes(durationSeconds)
+      : cleanInt(payload.durationMinutes, 0, 90);
 
     const values = {
       id,
@@ -812,7 +834,12 @@ export async function upsertPaperSession(
       .values({ ...values, createdAt: now })
       .onConflictDoUpdate({
         target: paperReadingSessions.id,
-        set: values,
+        set: {
+          ...values,
+          durationSeconds: sql`greatest(${paperReadingSessions.durationSeconds}, ${durationSeconds})`,
+          durationMinutes: sql`greatest(${paperReadingSessions.durationMinutes}, ${durationMinutes})`,
+          pagesReadCount: sql`greatest(${paperReadingSessions.pagesReadCount}, ${values.pagesReadCount})`,
+        },
       })
       .returning();
 

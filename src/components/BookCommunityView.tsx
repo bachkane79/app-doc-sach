@@ -69,7 +69,7 @@ export const BookCommunityView: React.FC<BookCommunityViewProps> = ({
   onDeleteComment,
   onAddOrVoteNomination,
 }) => {
-  const { currentUser, user, isAdmin, authProvider, signInWithGoogle, signInWithFacebook, signOut } = useAuth();
+  const { currentUser, user, isAdmin, authProvider, openLoginModal, signOut } = useAuth();
 
   // Xóa sạch mọi dữ liệu mẫu cũ trong localStorage để đảm bảo Clean Community State ([])
   useEffect(() => {
@@ -215,7 +215,7 @@ export const BookCommunityView: React.FC<BookCommunityViewProps> = ({
       authorClass,
       isVerifiedStudent: true,
       authorAvatar: user?.photoURL || undefined,
-      provider: authProvider || "google",
+      provider: authProvider || "email",
       postType,
       title: newPostTitle.trim(),
       content: newPostContent.trim(),
@@ -260,7 +260,7 @@ export const BookCommunityView: React.FC<BookCommunityViewProps> = ({
       authorClass:
         matchedRegistration?.className || (isOwnerAdmin ? "Quản trị viên" : "9A5"),
       authorAvatar: user?.photoURL || undefined,
-      provider: authProvider || "google",
+      provider: authProvider || "email",
       content: text,
     });
     setCommentInputs((prev) => ({ ...prev, [postId]: "" }));
@@ -571,17 +571,17 @@ export const BookCommunityView: React.FC<BookCommunityViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={signInWithGoogle}
+                    onClick={openLoginModal}
                     className="py-2 px-3 rounded-xl border border-stone-200 hover:border-[#1B4332] text-xs font-semibold text-stone-700 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <span>Google Login</span>
+                    <span>Đăng nhập</span>
                   </button>
                   <button
                     type="button"
-                    onClick={signInWithFacebook}
+                    onClick={openLoginModal}
                     className="py-2 px-3 rounded-xl bg-[#1877F2] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <span>Facebook Login</span>
+                    <span>Đăng ký tài khoản</span>
                   </button>
                 </div>
               </div>
@@ -714,7 +714,7 @@ export const BookCommunityView: React.FC<BookCommunityViewProps> = ({
                   {!user && (
                     <button
                       type="button"
-                      onClick={signInWithGoogle}
+                      onClick={openLoginModal}
                       className="px-3.5 py-2 rounded-xl bg-[#1B4332] text-white font-bold cursor-pointer"
                     >
                       Đăng nhập ngay

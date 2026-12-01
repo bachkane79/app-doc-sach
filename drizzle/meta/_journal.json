@@ -15,6 +15,13 @@
       "when": 1795713588477,
       "tag": "0001_curly_preak",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796102494065,
+      "tag": "0002_loud_lorna_dane",
+      "breakpoints": true
     }
   ]
 }

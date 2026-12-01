@@ -1571,17 +1571,6 @@ export async function recordGlobalReadingSession(
       id: syncedSession.id,
     });
 
-    // Gửi bản sao bất đồng bộ lên backend API (không làm thất bại kết quả Firestore)
-    try {
-      fetch('/api/khkt/reading-sessions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(syncedSession),
-      }).catch(() => {});
-    } catch {
-      // Ignore optional server mirror errors
-    }
-
     return {
       ok: true,
       sessionId: syncedSession.id,
@@ -2314,7 +2303,8 @@ export function aggregateUserReadingAnalytics(params: {
     );
     const displayDate = formatIsoToVnDate(dateIso);
     const cleanMins = sanitizeSessionMinutes(ps.durationMinutes);
-    const minutes = cleanMins > 0 ? cleanMins : 15;
+    const minutes = cleanMins;
+    if (minutes <= 0) return;
     const rawPages =
       Number(ps.pagesReadCount) ||
       (ps.toPage && ps.fromPage ? Math.max(1, ps.toPage - ps.fromPage + 1) : 0);
@@ -2324,7 +2314,7 @@ export function aggregateUserReadingAnalytics(params: {
     const safePsStudentName = toSafeStr(ps.studentName) || userName;
     const safePsStudentEmail = toSafeStr(ps.studentEmail) || userEmail;
     const safePsId = toSafeStr(ps.id) || `anon-${Date.now()}`;
-    const sessionId = `paper-${safePsId}`;
+    const sessionId = safePsId;
 
     sessionsMap.set(sessionId, {
       id: sessionId,
@@ -2961,22 +2951,6 @@ export function aggregateUserReadingAnalytics(params: {
 
     const cleanId = canonicalizeSessionId(String(sess.id || ''));
     if (cleanId && seenSessionIdSet.has(cleanId)) {
-      continue;
-    }
-
-    const sessTs = Number(sess.timestampMs) || 0;
-    const isNetworkDoubleSubmit = allSessions.some((existing) => {
-      const existingBKey = String(existing.bookTitle || '')
-        .toLowerCase()
-        .replace(/\s*\(.*?\)/g, '')
-        .trim();
-      if (existingBKey !== bKey || existing.minutes !== sess.minutes) {
-        return false;
-      }
-      const existingTs = Number(existing.timestampMs) || 0;
-      return sessTs > 0 && existingTs > 0 && Math.abs(sessTs - existingTs) < 5000;
-    });
-    if (isNetworkDoubleSubmit) {
       continue;
     }
 
@@ -5157,7 +5131,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
     if (!matchedAnyUser) {
       const dateIso = normalizeToVietnamDateIso(gs.dateIso, gs.timestampMs);
-      const mins = cleanMins > 0 ? cleanMins : 10;
+      const mins = cleanMins;
       unassignedRecords.push({
         id: gs.id,
         rawUid: gs.uid || 'guest',
@@ -5209,7 +5183,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
     if (!matchedAnyUser) {
       const dateIso = normalizeToVietnamDateIso(ps.readingDate || ps.completedAt, ps.updatedAtMs);
-      const mins = sanitizeSessionMinutes(ps.durationMinutes) || 15;
+      const mins = sanitizeSessionMinutes(ps.durationMinutes);
       unassignedRecords.push({
         id: ps.id,
         rawUid: String((ps as any).uid || 'guest-paper'),
@@ -5647,22 +5621,6 @@ export function recalculateReaderProfileFromDeduplicatedSessions(
     }
 
     const cleanMins = sanitizeSessionMinutes(s.minutes);
-    const sTs = Number(s.timestampMs) || 0;
-    const isNetworkDoubleSubmit = deduplicatedSessions.some((existing) => {
-      const existingBKey = String(existing.bookTitle || '')
-        .toLowerCase()
-        .replace(/\s*\(.*?\)/g, '')
-        .trim();
-      if (existingBKey !== canonicalTitle || existing.minutes !== cleanMins) {
-        return false;
-      }
-      const existingTs = Number(existing.timestampMs) || 0;
-      return sTs > 0 && existingTs > 0 && Math.abs(sTs - existingTs) < 5000;
-    });
-    if (isNetworkDoubleSubmit) {
-      continue;
-    }
-
     const cleanPages = sanitizeSessionPages(
       s.pagesRead,
       cleanMins,
@@ -6759,7 +6717,7 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
           cccdNumber: String(d.cccdNumber || ''),
         },
         d.readingDate || d.completedAt,
-        d.durationMinutes || 15,
+        d.durationMinutes || 0,
         false
       );
     });

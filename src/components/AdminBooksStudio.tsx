@@ -48,7 +48,7 @@ export const AdminBooksStudio: React.FC<AdminBooksStudioProps> = ({
   onPreviewBookInReader,
   onRefreshSharedLibrary,
 }) => {
-  const { user, isAdmin, isLoading: authLoading, signInWithGoogle, signOut } = useAuth();
+  const { user, isAdmin, isLoading: authLoading, openLoginModal, signOut } = useAuth();
 
   const [activeTab, setActiveTab] = useState<"list" | "new" | "editor">("list");
   const [drafts, setDrafts] = useState<AdminDraft[]>([]);
@@ -562,16 +562,16 @@ export const AdminBooksStudio: React.FC<AdminBooksStudioProps> = ({
             Khu Vực Quản Trị Thư Viện
           </h2>
           <p className="text-stone-400 text-sm mb-6 leading-relaxed">
-            Chức năng này được bảo vệ nghiêm ngặt trên cả giao diện, API, cơ sở dữ liệu Firestore và Object Storage. Chỉ tài khoản chủ sở hữu đã được ủy quyền mới có quyền thêm sách, biên tập và xuất bản.
+            Chức năng này được bảo vệ nghiêm ngặt trên cả giao diện, API, cơ sở dữ liệu và kho tệp. Chỉ tài khoản chủ sở hữu đã được ủy quyền mới có quyền thêm sách, biên tập và xuất bản.
           </p>
 
           {!user ? (
             <button
-              onClick={signInWithGoogle}
+              onClick={openLoginModal}
               className="w-full flex items-center justify-center gap-3 px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-semibold shadow-lg shadow-amber-500/20 transition-all cursor-pointer"
             >
               <LogIn className="w-5 h-5" />
-              Đăng nhập với Google Admin
+              Đăng nhập tài khoản Admin
             </button>
           ) : (
             <div className="space-y-4">

@@ -22,3 +22,10 @@ coverage/
 *.jks
 *.keystore
 /src/data/user_uploaded_books.json
+
+# Local Netlify folder
+.netlify
+
+# Netlify local state and bundled backend
+.netlify/
+/netlify/server/index.mjs

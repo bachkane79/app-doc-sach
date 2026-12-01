@@ -28,8 +28,6 @@ import { listAllUsers as listAllSqlUsers } from "../../src/db/repository.ts";
 import {
   saveOriginalPdfFile,
   saveCoverImage,
-  getOriginalPdfPath,
-  getCoverPath,
 } from "./storageService";
 import {
   startPdfConversionJob,

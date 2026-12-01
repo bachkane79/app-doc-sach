@@ -1,0 +1,28 @@
+[build]
+  command = "pnpm run build:netlify"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+  PNPM_VERSION = "11.25.0"
+
+[server]
+  path = "/*"
+  region = "fra"
+  size = "small"
+  includedFiles = ["node_modules/pdfjs-dist/cmaps/**", "node_modules/pdfjs-dist/standard_fonts/**", "node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs", "node_modules/@napi-rs/canvas-linux-x64-gnu/**"]
+
+[server.scale]
+  min = 0
+  max = 1
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+    X-Content-Type-Options = "nosniff"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache, must-revalidate"

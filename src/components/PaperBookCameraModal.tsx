@@ -1,3 +1,5 @@
+import { acquireGlobalReadingTimerLock, releaseGlobalReadingTimerLock, isGlobalReadingTimerOwner } from "../utils/readingTimerStorage";
+import { activeSegmentMs, completedReadingMinutes, MAX_READING_SECONDS } from "../utils/activeReadingTime";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Book, PaperReadingSession, PaperVerificationQuestion } from "../types";
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
@@ -30,6 +32,7 @@ import {
 } from "../utils/safeStorage";
 import { getVietnamDateKey } from "../utils/readingAnalytics";
 
+const PENDING_PAPER_SESSIONS_KEY = "readplus_pending_paper_sessions_v1";
 const PAPER_SESSIONS_STORAGE_KEY = "readplus_paper_reading_sessions_v1";
 
 export function loadPaperReadingSessionsFromStorage(): PaperReadingSession[] {
@@ -53,15 +56,10 @@ export function savePaperReadingSessionsToStorage(sessions: PaperReadingSession[
 export async function syncPaperReadingSessionToCloud(
   session: PaperReadingSession
 ): Promise<void> {
-  // 1. Đồng bộ lên Backend Server (/api/khkt/paper-sessions)
-  try {
-    await fetch("/api/khkt/paper-sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(session),
-    });
-  } catch {}
-
+  const pending = safeParseJson<PaperReadingSession[]>(safeGetItem(PENDING_PAPER_SESSIONS_KEY), [], Array.isArray);
+  safeSetItem(PENDING_PAPER_SESSIONS_KEY, JSON.stringify([
+    ...pending.filter(item => item.id !== session.id), session,
+  ]));
   // 2. Đồng bộ lên Cloud SQL (/api/db/paper-sessions)
   if (session.id) {
     try {
@@ -80,7 +78,7 @@ export async function syncPaperReadingSessionToCloud(
         cccdNumber: String(session.cccdNumber || "").replace(/\D+/g, "").trim(),
         sectionRead: String(session.sectionRead || ""),
         durationSeconds: Number(session.durationSeconds) || 0,
-        durationMinutes: Math.max(1, Number(session.durationMinutes) || 1),
+        durationMinutes: completedReadingMinutes(Number(session.durationSeconds) || 0),
         completedAt: String(session.completedAt || new Date().toLocaleString("vi-VN")),
         readingDate: String(session.readingDate || getVietnamDateKey()),
         q1Summary: String(session.q1Summary || ""),
@@ -100,6 +98,9 @@ export async function syncPaperReadingSessionToCloud(
         sanitized.aiQuestions = session.aiQuestions;
       }
       await sqlApiClient.savePaperSession(sanitized);
+      const latest = safeParseJson<PaperReadingSession[]>(safeGetItem(PENDING_PAPER_SESSIONS_KEY), [], Array.isArray);
+      safeSetItem(PENDING_PAPER_SESSIONS_KEY, JSON.stringify(latest.filter(item =>
+        item.id !== session.id || JSON.stringify(item) !== JSON.stringify(session))));
     } catch (err) {
       console.warn("Không thể đồng bộ phiên đọc sách giấy lên máy chủ:", err);
     }
@@ -402,12 +403,26 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
   );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    const flush = () => {
+      const pending = safeParseJson<PaperReadingSession[]>(safeGetItem(PENDING_PAPER_SESSIONS_KEY), [], Array.isArray);
+      for (const item of pending) void syncPaperReadingSessionToCloud(item);
+    };
+    flush();
+    window.addEventListener("online", flush);
+    return () => window.removeEventListener("online", flush);
+  }, []);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const videoChunksRef = useRef<Blob[]>([]);
   const activeStartTimestampRef = useRef<number | null>(null);
   const accumulatedSecondsRef = useRef<number>(0);
+  const lastPaperTickRef = useRef<number | null>(null);
+  const lastPaperInteractionRef = useRef<number>(Date.now());
+  const startingRef = useRef(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (propStudentName && !studentName) setStudentName(propStudentName);
@@ -500,20 +515,36 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     [facingMode, stopCameraStream]
   );
 
-  // Đồng hồ bấm giờ chính xác từng giây
+  // Observe time only while the session is explicitly running and visible.
   useEffect(() => {
     if (sessionState !== "running") return;
-
-    const interval = setInterval(() => {
-      const runningDelta =
-        activeStartTimestampRef.current !== null
-          ? Math.max(0, (Date.now() - activeStartTimestampRef.current) / 1000)
-          : 0;
-      const total = Math.floor(accumulatedSecondsRef.current + runningDelta);
-      setElapsedSeconds(total);
-    }, 500);
-
-    return () => clearInterval(interval);
+    acquireGlobalReadingTimerLock("paper-reader");
+    lastPaperTickRef.current = Date.now();
+    const tick = () => {
+      const now = Date.now();
+      const seconds = Math.min(MAX_READING_SECONDS, accumulatedSecondsRef.current +
+        activeSegmentMs(activeStartTimestampRef.current, now, lastPaperTickRef.current, lastPaperInteractionRef.current) / 1000);
+      const shouldPause = !isGlobalReadingTimerOwner("paper-reader") || document.visibilityState !== "visible" ||
+        now - lastPaperInteractionRef.current >= 180_000 ||
+        now - (lastPaperTickRef.current ?? now) > 2000 || seconds >= MAX_READING_SECONDS;
+      accumulatedSecondsRef.current = seconds;
+      activeStartTimestampRef.current = shouldPause ? null : now;
+      lastPaperTickRef.current = now;
+      setElapsedSeconds(Math.floor(seconds));
+      if (shouldPause) setSessionState("paused");
+    };
+    const interact = () => { lastPaperInteractionRef.current = Date.now(); };
+    const interval = setInterval(tick, 250);
+    document.addEventListener("visibilitychange", tick);
+    window.addEventListener("pointerdown", interact);
+    window.addEventListener("keydown", interact);
+    return () => {
+      clearInterval(interval);
+      releaseGlobalReadingTimerLock("paper-reader");
+      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("pointerdown", interact);
+      window.removeEventListener("keydown", interact);
+    };
   }, [sessionState]);
 
   // Dọn dẹp camera và ObjectURL khi đóng modal hoặc unmount (Chống tràn bộ nhớ trên điện thoại)
@@ -524,7 +555,9 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       activeStartTimestampRef.current = null;
     } else {
       // Dùng bộ nhớ cục bộ đã đồng bộ theo tài khoản để tránh quét toàn bảng paper_reading_sessions gây tốn Quota Firestore
-      setSavedSessions(loadPaperReadingSessionsFromStorage());
+      setSavedSessions(loadPaperReadingSessionsFromStorage().filter(s =>
+        Boolean(propStudentUid && s.uid === propStudentUid) ||
+        Boolean(propStudentEmail && s.studentEmail?.toLowerCase() === propStudentEmail.toLowerCase())));
     }
     return () => {
       stopCameraStream();
@@ -544,7 +577,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
   const parsedFromPage = Math.max(1, parseInt(fromPage, 10) || 1);
   const parsedToPage = Math.max(parsedFromPage, parseInt(toPage, 10) || parsedFromPage);
   const pagesReadCount = Math.max(1, parsedToPage - parsedFromPage + 1);
-  const computedReadingMinutes = Math.max(1, Math.round(elapsedSeconds / 60) || 1);
+  const computedReadingMinutes = completedReadingMinutes(elapsedSeconds);
 
   const handleSelectCatalogBook = (val: string) => {
     setSelectedBookId(val);
@@ -674,7 +707,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       showToast("Vui lòng nhập hoặc chọn Tên cuốn sách giấy em mượn đọc trước khi tiếp tục.");
       return;
     }
-    if (parsedToPage < parsedFromPage) {
+    if ((parseInt(toPage, 10) || 0) < parsedFromPage) {
       showToast("Số trang kết thúc phải lớn hơn hoặc bằng trang bắt đầu.");
       return;
     }
@@ -689,6 +722,8 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       return;
     }
 
+    if (startingRef.current || sessionState === "running") return;
+    startingRef.current = true;
     let camStarted = false;
     if (preferFallbackTimer) {
       stopCameraStream();
@@ -699,7 +734,10 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       camStarted = true;
     }
 
+    startingRef.current = false;
     accumulatedSecondsRef.current = 0;
+    lastPaperInteractionRef.current = Date.now();
+    lastPaperTickRef.current = Date.now();
     activeStartTimestampRef.current = Date.now();
     setElapsedSeconds(0);
     setSessionState("running");
@@ -717,7 +755,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     if (activeStartTimestampRef.current !== null) {
       accumulatedSecondsRef.current += Math.max(
         0,
-        (Date.now() - activeStartTimestampRef.current) / 1000
+        activeSegmentMs(activeStartTimestampRef.current, Date.now(), lastPaperTickRef.current, lastPaperInteractionRef.current) / 1000
       );
       activeStartTimestampRef.current = null;
     }
@@ -731,6 +769,8 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     if (!cameraActive && !isFallbackTimerMode) {
       await startCameraStream(facingMode);
     }
+    lastPaperInteractionRef.current = Date.now();
+    lastPaperTickRef.current = Date.now();
     activeStartTimestampRef.current = Date.now();
     setSessionState("running");
   };
@@ -857,15 +897,16 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     if (sessionState === "running" && activeStartTimestampRef.current !== null) {
       accumulatedSecondsRef.current += Math.max(
         0,
-        (Date.now() - activeStartTimestampRef.current) / 1000
+        activeSegmentMs(activeStartTimestampRef.current, Date.now(), lastPaperTickRef.current, lastPaperInteractionRef.current) / 1000
       );
       activeStartTimestampRef.current = null;
       finalSeconds = Math.floor(accumulatedSecondsRef.current);
       setElapsedSeconds(finalSeconds);
     }
 
-    if (finalSeconds < 5) {
-      showToast("Em hãy bật đồng hồ đọc sách ít nhất vài giây trước khi kết thúc phiên đọc nhé!");
+    setSessionState("paused");
+    if (finalSeconds < 60) {
+      showToast("Em cần đọc đủ ít nhất 1 phút. Bấm Tiếp tục để đọc tiếp.");
       return;
     }
 
@@ -989,6 +1030,8 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       return;
     }
 
+    if (submittingRef.current || sessionState === "completed") return;
+    submittingRef.current = true;
     setIsVerifyingAiScore(true);
 
     let score = 82;
@@ -1044,6 +1087,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       passed = score >= 60;
       feedback = `Độ tin cậy AI đạt ${score}%! Bản tóm tắt (${q1Words} từ), chi tiết xác thực ở trang cuối (${parsedToPage}) và bài học cá nhân hoàn toàn khớp với cuốn "${bookTitle.trim()}".`;
     } finally {
+      submittingRef.current = false;
       setIsVerifyingAiScore(false);
     }
     setVerificationResult({ score, passed, feedback });
@@ -1056,8 +1100,9 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     }
 
     // Đạt yêu cầu (>= 60%): Tự động cộng số phút đọc, lưu vào Nhật ký đọc & đẩy lên Bảng Quản Trị Admin
-    const finalSeconds = Math.max(10, elapsedSeconds);
-    const finalMinutes = Math.max(1, Math.round(finalSeconds / 60) || 1);
+    const finalSeconds = Math.min(MAX_READING_SECONDS, Math.max(0, elapsedSeconds));
+    const finalMinutes = completedReadingMinutes(finalSeconds);
+    if (finalMinutes < 1) return;
     const nowFormatted =
       new Date().toLocaleDateString("vi-VN") +
       " • " +
@@ -1101,8 +1146,8 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       updatedAtMs: Date.now(),
     };
 
-    const updatedList = [newSession, ...savedSessions];
-    setSavedSessions(updatedList);
+    const updatedList = [newSession, ...loadPaperReadingSessionsFromStorage().filter(s => s.id !== newSession.id)];
+    setSavedSessions([newSession, ...savedSessions]);
     savePaperReadingSessionsToStorage(updatedList);
     setSessionState("completed");
 

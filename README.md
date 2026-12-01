@@ -42,3 +42,11 @@ Chuyển cấu hình kết nối không tự di chuyển dữ liệu từ Cloud 
 ## Kiểm tra tích hợp
 
 `npx tsx scripts/test_database.ts` kiểm tra bằng tài khoản test có ID riêng trên database đã cấu hình rồi dọn bản ghi test. Khi server đang chạy, `npx tsx scripts/test_http.ts` kiểm tra đăng ký, xác thực, API sách và ghi phiên đọc. Đặt `READPLUS_TEST_URL` nếu server dùng cổng khác 3000.
+
+## Quy tắc thời gian đọc và kiểm tra trước triển khai
+
+Đồng hồ chờ thao tác Bắt đầu/Tiếp tục. Khi rời tab, khóa màn hình, trình duyệt ngủ hoặc không tương tác 3 phút, phiên tự tạm dừng; mở lại không cộng bù thời gian chờ. Chỉ phút đủ 60 giây được ghi nhận. Sách số và link ngoài gửi checkpoint mỗi phút; trang phân tích admin tự tải lại mỗi 30 giây khi đang hiển thị.
+
+Phiên sách giấy dùng số giây làm nguồn tính phút, cùng mã phiên cho lịch sử và tổng hồ sơ. Các lần gửi lại cùng mã phiên chỉ ghi phần tăng thêm. Hàng đợi cục bộ được giữ khi mất mạng và gửi lại khi tải dữ liệu tài khoản hoặc có mạng trở lại.
+
+Chạy `pnpm exec tsx scripts/audit_database.ts` để kiểm tra chỉ đọc các số lượng bất thường trong database đang cấu hình. Kết quả không tự sửa lịch sử: số giây cũ có thể đã chứa thời gian chờ, nên không thể suy ra thời gian đọc thật chỉ bằng cách chia cho 60. Redeploy mã nguồn không tự sửa các bản ghi đã sai. Cần đối chiếu lịch sử/backup trước khi chạy công cụ khôi phục quản trị.

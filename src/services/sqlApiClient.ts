@@ -1,84 +1,7 @@
-import { auth } from "../firebase";
-
 const STORAGE_KEY_AUTH_TOKEN = "readplus_auth_token";
-
-async function waitForFirebaseAuthReady(timeoutMs = 2500): Promise<void> {
-  try {
-    if (typeof auth.authStateReady === "function") {
-      await Promise.race([
-        auth.authStateReady(),
-        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-      ]);
-    }
-  } catch {
-    // Ignore auth readiness failures
-  }
-}
-
-function isExpiredJwt(token: string, skewMs = 60_000): boolean {
-  const parts = token.split(".");
-  if (parts.length !== 3) return false; // 2-part server HMAC session tokens are verified by server
-  try {
-    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-    const payload = JSON.parse(atob(padded));
-    if (typeof payload?.exp === "number") {
-      return payload.exp * 1000 <= Date.now() + skewMs;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-async function buildAuthHeaders(forceRefreshFirebase = false): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-
-  await waitForFirebaseAuthReady();
-
-  try {
-    const currentUser = auth.currentUser;
-    if (currentUser) {
-      let idToken = await currentUser.getIdToken(forceRefreshFirebase);
-      if (idToken && !forceRefreshFirebase && isExpiredJwt(idToken)) {
-        idToken = await currentUser.getIdToken(true);
-      }
-      if (idToken) {
-        try {
-          if (typeof window !== "undefined" && window.localStorage) {
-            window.localStorage.setItem(STORAGE_KEY_AUTH_TOKEN, idToken);
-          }
-        } catch {}
-        headers["Authorization"] = `Bearer ${idToken}`;
-        return headers;
-      }
-    }
-  } catch {
-    // Fallback to server-signed session token if Firebase token is unavailable
-  }
-
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      const storedToken = window.localStorage.getItem(STORAGE_KEY_AUTH_TOKEN);
-      if (
-        storedToken &&
-        !storedToken.startsWith("local-token-") &&
-        !storedToken.startsWith("oauth-token-")
-      ) {
-        if (isExpiredJwt(storedToken)) {
-          // Do not send an expired Firebase ID token from localStorage
-          window.localStorage.removeItem(STORAGE_KEY_AUTH_TOKEN);
-        } else {
-          headers["Authorization"] = `Bearer ${storedToken}`;
-        }
-      }
-    }
-  } catch {
-    // Ignore storage access failures
-  }
-
+async function buildAuthHeaders(): Promise<Record<string,string>> {
+  const headers: Record<string,string> = {"Content-Type":"application/json"};
+  try {const token=window.localStorage.getItem(STORAGE_KEY_AUTH_TOKEN);if(token && token.split(".").length === 2) headers.Authorization=`Bearer ${token}`;}catch{}
   return headers;
 }
 
@@ -87,7 +10,7 @@ async function apiRequest<T>(
   options: { method?: string; body?: unknown; allowNotFound?: boolean; keepalive?: boolean } = {}
 ): Promise<T> {
   const executeFetch = async (forceRefresh: boolean) => {
-    const headers = await buildAuthHeaders(forceRefresh);
+    const headers = await buildAuthHeaders();
     return fetch(path, {
       method: options.method || "GET",
       headers,
@@ -98,9 +21,6 @@ async function apiRequest<T>(
   };
 
   let res = await executeFetch(false);
-  if (res.status === 401 && auth.currentUser) {
-    res = await executeFetch(true);
-  }
 
   if (options.allowNotFound && res.status === 404) {
     return null as unknown as T;
@@ -110,7 +30,7 @@ async function apiRequest<T>(
   if (!res.ok) {
     if (res.status === 401 && path.includes("/admin/")) {
       throw new Error(
-        "Phiên đăng nhập quản trị viên đã hết hạn hoặc chưa được xác thực trên máy chủ. Vui lòng bấm Đăng xuất rồi đăng nhập lại bằng tài khoản Google/Firebase quản trị viên."
+        "Phiên đăng nhập quản trị viên đã hết hạn hoặc chưa được xác thực trên máy chủ. Vui lòng bấm Đăng xuất rồi đăng nhập lại bằng tài khoản/mật khẩu quản trị viên."
       );
     }
     const errMsg =

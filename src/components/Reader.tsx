@@ -1,3 +1,4 @@
+import { activeSegmentMs } from "../utils/activeReadingTime";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   Book,
@@ -299,8 +300,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     // READING SESSION & LIVE TIMER STATE (Persisted in sessionStorage with Date.now())
     // ============================================================================
     const initialPersistedTimer = useMemo(() => loadReadingTimerState(), []);
-    const [isReading, setIsReading] = useState<boolean>(true);
-    const [isPaused, setIsPaused] = useState<boolean>(false);
+    const [isReading, setIsReading] = useState<boolean>(false);
+    const [isPaused, setIsPaused] = useState<boolean>(true);
     const [elapsedSeconds, setElapsedSeconds] = useState<number>(
       initialPersistedTimer.elapsedSeconds
     );
@@ -389,7 +390,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     const lastSavedToStorageAtRef = useRef<number>(Date.now());
     const lastAutoCheckpointAtRef = useRef<number>(Date.now());
     const lastInteractionAtRef = useRef<number>(Date.now());
-    const CLOUD_SYNC_BATCH_MINUTES = 5;
+    const CLOUD_SYNC_BATCH_MINUTES = 1;
     // Lưu chính xác số phút ĐÃ đẩy lên Cloud trong phiên này (bắt đầu từ 0)
     const creditedMinutesRef = useRef<number>(0);
     const sessionStartMsRef = useRef<number>(Date.now());
@@ -403,8 +404,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     const sessionPagesRef = useRef<number>(
       Math.max(1, initialPersistedTimer.sessionPages || 1)
     );
-    const isReadingRef = useRef<boolean>(true);
-    const isPausedRef = useRef<boolean>(false);
+    const isReadingRef = useRef<boolean>(false);
+    const isPausedRef = useRef<boolean>(true);
     const isManuallyPausedRef = useRef<boolean>(false);
     const isAutoPausedByVisibilityRef = useRef<boolean>(false);
     const isAutoPausedByAfkRef = useRef<boolean>(false);
@@ -414,16 +415,16 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     const pagesVisitedRef = useRef<Set<number>>(new Set([book.currentPage || 1]));
 
     const computeExactElapsedMs = useCallback((): number => {
-      const activeSegmentMs =
+      const segmentMs =
         isReadingRef.current &&
         !isPausedRef.current &&
         activeStartTimeRef.current !== null &&
         (typeof document === "undefined" || document.visibilityState === "visible")
-          ? Math.max(0, Date.now() - activeStartTimeRef.current)
+          ? activeSegmentMs(activeStartTimeRef.current, Date.now(), lastTickAtRef.current, lastInteractionAtRef.current)
           : 0;
       return Math.min(
         MAX_READER_SESSION_SECONDS * 1000,
-        Math.max(0, accumulatedMsRef.current + activeSegmentMs)
+        Math.max(0, accumulatedMsRef.current + segmentMs)
       );
     }, [MAX_READER_SESSION_SECONDS]);
 
@@ -573,16 +574,14 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       const restoredMs =
         rawRestoredMs >= MAX_READER_SESSION_SECONDS * 1000 ? 0 : rawRestoredMs;
       const initialSec = Math.floor(restoredMs / 1000);
-      const isCurrentlyVisible =
-        typeof document === "undefined" || document.visibilityState === "visible";
 
       sessionIdRef.current =
         isSameBook && restored.sessionId && restoredMs > 0
           ? restored.sessionId
           : generateReadingSessionId(user?.uid);
       accumulatedMsRef.current = restoredMs;
-      activeStartTimeRef.current = isCurrentlyVisible ? now : null;
-      lastTickAtRef.current = isCurrentlyVisible ? now : null;
+      activeStartTimeRef.current = null;
+      lastTickAtRef.current = null;
       lastSavedToStorageAtRef.current = now;
       lastAutoCheckpointAtRef.current = now;
       lastInteractionAtRef.current = now;
@@ -591,27 +590,27 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       hasCommittedRef.current = false;
       isCommittingRef.current = false;
       isManuallyPausedRef.current = false;
-      isAutoPausedByVisibilityRef.current = !isCurrentlyVisible;
+      isAutoPausedByVisibilityRef.current = false;
       isAutoPausedByAfkRef.current = false;
-      isReadingRef.current = true;
-      isPausedRef.current = !isCurrentlyVisible;
+      isReadingRef.current = restoredMs > 0;
+      isPausedRef.current = true;
       elapsedSecondsRef.current = initialSec;
       sessionPagesRef.current =
         isSameBook && restoredMs > 0 ? Math.max(1, restored.sessionPages || 1) : 1;
 
       setElapsedSeconds(initialSec);
       setSessionPages(sessionPagesRef.current);
-      setIsReading(true);
-      setIsPaused(!isCurrentlyVisible);
+      setIsReading(restoredMs > 0);
+      setIsPaused(true);
 
       saveReadingTimerState(
         {
           sessionId: sessionIdRef.current,
-          isReading: true,
-          isPaused: !isCurrentlyVisible,
+          isReading: restoredMs > 0,
+          isPaused: true,
           elapsedSeconds: initialSec,
           accumulatedMs: restoredMs,
-          lastTickAt: isCurrentlyVisible ? now : null,
+          lastTickAt: null,
           sessionPages: sessionPagesRef.current,
           bookId: book.id,
           bookTitle: book.title,
@@ -636,7 +635,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         if (!isPausedRef.current && activeStartTimeRef.current !== null) {
           accumulatedMsRef.current = Math.min(
             MAX_READER_SESSION_SECONDS * 1000,
-            accumulatedMsRef.current + Math.max(0, now - activeStartTimeRef.current)
+            accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
           );
         }
         activeStartTimeRef.current = null;
@@ -654,6 +653,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         isPausedRef.current = true;
         setElapsedSeconds(exactSec);
         setIsPaused(true);
+        syncCompletedMinutesToFirestore(exactSec, true);
 
         saveReadingTimerState(
           {
@@ -672,52 +672,6 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         );
       };
 
-      const resumeFromBackgroundIfEligible = () => {
-        if (typeof document !== "undefined" && document.visibilityState !== "visible") {
-          return;
-        }
-        if (accumulatedMsRef.current >= MAX_READER_SESSION_SECONDS * 1000) {
-          return;
-        }
-        if (
-          isReadingRef.current &&
-          isAutoPausedByVisibilityRef.current &&
-          !isManuallyPausedRef.current &&
-          !isAutoPausedByAfkRef.current
-        ) {
-          const now = Date.now();
-          lastInteractionAtRef.current = now;
-          activeStartTimeRef.current = now;
-          lastTickAtRef.current = now;
-          lastSavedToStorageAtRef.current = now;
-          isAutoPausedByVisibilityRef.current = false;
-          isPausedRef.current = false;
-          const exactSec = Math.min(
-            MAX_READER_SESSION_SECONDS,
-            Math.floor(accumulatedMsRef.current / 1000)
-          );
-          elapsedSecondsRef.current = exactSec;
-          setElapsedSeconds(exactSec);
-          setIsPaused(false);
-
-          saveReadingTimerState(
-            {
-              sessionId: sessionIdRef.current,
-              isReading: true,
-              isPaused: false,
-              elapsedSeconds: exactSec,
-              accumulatedMs: accumulatedMsRef.current,
-              lastTickAt: now,
-              sessionPages: sessionPagesRef.current,
-              bookId: bookRef.current.id,
-              bookTitle: bookRef.current.title,
-              bookAuthor: bookRef.current.author,
-            },
-            false
-          );
-        }
-      };
-
       const handleUserInteraction = () => {
         lastInteractionAtRef.current = Date.now();
       };
@@ -726,7 +680,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         if (document.visibilityState === "hidden") {
           pauseForBackground(true);
         } else if (document.visibilityState === "visible") {
-          resumeFromBackgroundIfEligible();
+          // Resume only through the explicit Tiếp tục action.
         }
       };
 
@@ -745,13 +699,9 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         }, 40);
       };
 
-      const handleWindowFocus = () => {
-        resumeFromBackgroundIfEligible();
-      };
 
       document.addEventListener("visibilitychange", handleVisibilityChange);
       window.addEventListener("blur", handleWindowBlur);
-      window.addEventListener("focus", handleWindowFocus);
       window.addEventListener("mousemove", handleUserInteraction, { passive: true });
       window.addEventListener("mousedown", handleUserInteraction, { passive: true });
       window.addEventListener("keydown", handleUserInteraction, { passive: true });
@@ -764,7 +714,6 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       return () => {
         document.removeEventListener("visibilitychange", handleVisibilityChange);
         window.removeEventListener("blur", handleWindowBlur);
-        window.removeEventListener("focus", handleWindowFocus);
         window.removeEventListener("mousemove", handleUserInteraction);
         window.removeEventListener("mousedown", handleUserInteraction);
         window.removeEventListener("keydown", handleUserInteraction);
@@ -803,7 +752,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
               if (activeStartTimeRef.current !== null) {
                 accumulatedMsRef.current = Math.min(
                   MAX_READER_SESSION_SECONDS * 1000,
-                  accumulatedMsRef.current + Math.max(0, now - activeStartTimeRef.current)
+                  accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
                 );
                 activeStartTimeRef.current = null;
               }
@@ -835,11 +784,12 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             }
 
             // 2. Kiểm tra AFK 3 phút (180 giây không tương tác) -> Tự động tạm dừng để chống cộng phút ảo
-            if (now - lastInteractionAtRef.current >= READER_AFK_TIMEOUT_MS) {
+            if (now - lastInteractionAtRef.current >= READER_AFK_TIMEOUT_MS ||
+                (lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000)) {
               if (activeStartTimeRef.current !== null) {
                 accumulatedMsRef.current = Math.min(
                   MAX_READER_SESSION_SECONDS * 1000,
-                  accumulatedMsRef.current + Math.max(0, now - activeStartTimeRef.current)
+                  accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
                 );
                 activeStartTimeRef.current = null;
               }
@@ -879,7 +829,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             MAX_READER_SESSION_SECONDS * 1000,
             Math.max(
               0,
-              accumulatedMsRef.current + Math.max(0, now - startAnchor)
+              accumulatedMsRef.current + activeSegmentMs(startAnchor, now, lastTickAtRef.current, lastInteractionAtRef.current)
             )
           );
           const nextSec = Math.min(
@@ -1010,7 +960,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         if (isReadingRef.current && !isPausedRef.current && activeStartTimeRef.current !== null) {
           accumulatedMsRef.current = Math.min(
             MAX_READER_SESSION_SECONDS * 1000,
-            accumulatedMsRef.current + Math.max(0, now - activeStartTimeRef.current)
+            accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
           );
           activeStartTimeRef.current = null;
         }
@@ -1032,7 +982,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
           clearInterval(timerIntervalRef.current);
           timerIntervalRef.current = null;
         }
-        flushReaderSession(false);
+        handleBeforeUnloadOrPageHide();
       };
     }, [
       computeExactElapsedSeconds,
@@ -1154,7 +1104,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       if (!isPausedRef.current && activeStartTimeRef.current !== null) {
         accumulatedMsRef.current = Math.min(
           MAX_READER_SESSION_SECONDS * 1000,
-          accumulatedMsRef.current + Math.max(0, now - activeStartTimeRef.current)
+          accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
         );
       }
       activeStartTimeRef.current = null;

@@ -10,6 +10,7 @@ import {
   upsertUserProfile,
   listReadingSessions,
   upsertReadingSession,
+  saveReadingCheckpoint,
   deleteReadingSession,
   listPaperSessions,
   upsertPaperSession,
@@ -125,7 +126,7 @@ sqlDbRouter.post("/reading-sessions", optionalAuth, async (req: AuthRequest, res
       res.status(400).json({ error: "Thiếu dữ liệu phiên đọc." });
       return;
     }
-    const saved = await upsertReadingSession(payload);
+    const saved = await saveReadingCheckpoint(payload);
     res.json({ status: "success", session: saved });
   } catch (err) {
     console.error("[SQL API] POST /reading-sessions failed:", err);
@@ -199,6 +200,16 @@ sqlDbRouter.post("/paper-sessions", optionalAuth, async (req: AuthRequest, res: 
       return;
     }
     const saved = await upsertPaperSession(payload);
+    if (saved.verificationPassed && Number(saved.durationMinutes) > 0) {
+      await saveReadingCheckpoint({
+        id: saved.id, uid: saved.uid, dateIso: saved.readingDate,
+        minutes: saved.durationMinutes, elapsedSeconds: saved.durationSeconds,
+        pagesRead: saved.pagesReadCount, userName: saved.studentName,
+        userEmail: saved.studentEmail, studentClass: saved.studentClass,
+        cccdNumber: saved.cccdNumber, bookId: saved.bookId,
+        bookTitle: saved.bookTitle, author: saved.author, source: "paper_camera",
+      });
+    }
     res.json({ status: "success", session: saved });
   } catch (err) {
     console.error("[SQL API] POST /paper-sessions failed:", err);

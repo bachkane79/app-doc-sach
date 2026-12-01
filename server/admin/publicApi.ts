@@ -1,8 +1,9 @@
+import { sendStoredFile } from "../storage/sendFile.ts";
 import { asyncRoute } from "../http.ts";
 import { Router, Request, Response } from "express";
 import fs from "fs";
 import path from "path";
-import { getOriginalPdfPath, getCoverPath } from "./storageService";
+import { getOriginalPdf, getCover } from "./storageService";
 import { authenticateToken } from "./adminAuth";
 import { loadGlobalNotifications } from "./adminApi";
 import {
@@ -112,39 +113,17 @@ publicRouter.get("/storage/pdf/:bookId", asyncRoute(async (req: Request, res: Re
       return res.status(403).json({ error: "Bạn không có quyền truy cập file PDF gốc này." });
     }
 
-    const pdfPath = getOriginalPdfPath(bookId);
-    if (!pdfPath || !fs.existsSync(pdfPath)) {
-      return res.status(404).json({ error: "Không tìm thấy file PDF gốc." });
-    }
-
-    const stat = fs.statSync(pdfPath);
-    res.writeHead(200, {
-      "Content-Type": "application/pdf",
-      "Content-Length": stat.size,
-      "Content-Disposition": `inline; filename="${path.basename(pdfPath)}"`,
-      "Cache-Control": "public, max-age=86400",
-    });
-
-    const stream = fs.createReadStream(pdfPath);
-    stream.pipe(res);
+    const file = await getOriginalPdf(bookId);
+    if (!file) return res.status(404).json({ error: "Không tìm thấy file PDF gốc." });
+    sendStoredFile(req,res,file);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
 }));
 
 // Stream ảnh bìa sách
-publicRouter.get("/storage/covers/:filename", (req: Request, res: Response) => {
-  const filePath = getCoverPath(req.params.filename);
-  if (!filePath || !fs.existsSync(filePath)) {
-    return res.status(404).send("Cover not found");
-  }
-
-  const ext = path.extname(filePath).toLowerCase();
-  let contentType = "image/jpeg";
-  if (ext === ".png") contentType = "image/png";
-  if (ext === ".webp") contentType = "image/webp";
-
-  res.setHeader("Content-Type", contentType);
-  res.setHeader("Cache-Control", "public, max-age=604800");
-  fs.createReadStream(filePath).pipe(res);
-});
+publicRouter.get("/storage/covers/:filename", asyncRoute(async (req: Request, res: Response) => {
+  const file = await getCover(req.params.filename);
+  if (!file) return res.status(404).json({ error: "Không tìm thấy ảnh bìa." });
+  sendStoredFile(req,res,file);
+}));

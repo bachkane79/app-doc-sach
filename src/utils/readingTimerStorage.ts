@@ -416,7 +416,7 @@ export function upsertReadingSessionById(params: {
     bookId,
     bookTitle,
     author: bookAuthor,
-    source: "ebook_timer",
+    source: sessionId.startsWith("paper-") ? "paper_camera" : "ebook_timer",
   };
 
   try {
@@ -582,6 +582,18 @@ async function flushSessionQueue(): Promise<number> {
  * bằng TỔNG (`SUM`) của tất cả các phiên đọc hợp lệ (`sessionId` khác nhau) trong ngày đó.
  * Tuyệt đối KHÔNG dùng một biến tổng cố định dễ bị ghi đè.
  */
+export async function flushPendingPaperSessionsToServer(): Promise<void> {
+  const key = "readplus_pending_paper_sessions_v1";
+  const pending = safeParseJson<any[]>(safeGetItem(key), [], Array.isArray);
+  for (const item of pending) {
+    try {
+      await sqlApiClient.savePaperSession(item);
+      const latest = safeParseJson<any[]>(safeGetItem(key), [], Array.isArray);
+      safeSetItem(key, JSON.stringify(latest.filter(entry => JSON.stringify(entry) !== JSON.stringify(item))));
+    } catch { /* Keep the exact failed version for the next retry. */ }
+  }
+}
+
 export function computeUserReadingTotalsFromSessions(
   candidateUserIds: (string | undefined | null)[],
   existingHistoryByDate?: Record<string, { minutes: number; pages: number }>

@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "dev": "tsx scripts/start_server.ts",
+    "build": "vite build && esbuild scripts/start_server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=build/server.cjs",
     "build:web": "vite build",
     "cap:init": "npx cap init \"READ+\" com.readplus.app --web-dir dist",
     "cap:add:android": "npx cap add android",
@@ -14,21 +14,25 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "start": "node dist/server.cjs",
+    "start": "node build/server.cjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "db:generate": "drizzle-kit generate --config=src/db/drizzle.config.ts",
     "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts",
-    "test:reading": "node scripts/test_session_streak.mjs && node scripts/test_reading_sync.mjs",
+    "test:reading": "node scripts/test_active_reading.mjs && node scripts/test_session_streak.mjs && node scripts/test_reading_sync.mjs",
     "db:migrate": "tsx scripts/migrate.ts",
     "test:db": "tsx scripts/test_database.ts",
     "test:http": "tsx scripts/test_http.ts",
-    "db:import-local": "tsx scripts/import_local_data.ts"
+    "db:import-local": "tsx scripts/import_local_data.ts",
+    "build:netlify": "vite build && node scripts/build_netlify.mjs",
+    "db:import-files": "tsx scripts/import_local_files.ts"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",
     "@capacitor/core": "^8.6.0",
     "@google/genai": "^3.6.1",
+    "@napi-rs/canvas": "1.2.1",
+    "@netlify/server": "^0.1.6",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/api": "^2.12.4",
     "@types/pg": "^8.23.1",
@@ -67,5 +71,8 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
+  },
+  "optionalDependencies": {
+    "@napi-rs/canvas-linux-x64-gnu": "1.2.1"
   }
 }

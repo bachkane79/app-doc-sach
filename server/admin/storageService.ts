@@ -1,92 +1,34 @@
-import fs from "fs";
-import path from "path";
-
-const STORAGE_ROOT = path.join(process.cwd(), "data", "storage");
-const PDF_DIR = path.join(STORAGE_ROOT, "pdf_originals");
-const COVERS_DIR = path.join(STORAGE_ROOT, "covers");
-
-// Khởi tạo thư mục lưu trữ
-export function ensureStorageDirs() {
-  if (!fs.existsSync(PDF_DIR)) {
-    fs.mkdirSync(PDF_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(COVERS_DIR)) {
-    fs.mkdirSync(COVERS_DIR, { recursive: true });
-  }
+import { randomUUID } from "node:crypto";
+import { putFile, getFile, listFileKeys, type StoredFile } from "../storage/fileStore.ts";
+function safeBookId(id: string): string {
+  if (!/^[a-zA-Z0-9_-]{1,160}$/.test(id)) throw new Error("Mã sách không hợp lệ.");
+  return id;
 }
-
-ensureStorageDirs();
-
-/**
- * Lưu file PDF gốc an toàn vào object storage cục bộ
- */
-export async function saveOriginalPdfFile(
-  bookId: string,
-  version: number,
-  buffer: Buffer
-): Promise<{ filePath: string; relativeUrl: string; fileSize: number }> {
-  ensureStorageDirs();
-  const safeId = bookId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const fileName = `${safeId}_v${version}.pdf`;
-  const fullPath = path.join(PDF_DIR, fileName);
-
-  await fs.promises.writeFile(fullPath, buffer);
-  return {
-    filePath: fullPath,
-    relativeUrl: `/api/storage/pdf/${safeId}`,
-    fileSize: buffer.length,
-  };
+export async function saveOriginalPdfFile(bookId: string, version: number, buffer: Buffer): Promise<{ filePath: string; relativeUrl: string; fileSize: number }> {
+  const id = safeBookId(bookId);
+  if (!Number.isSafeInteger(version) || version < 1) throw new Error("Phiên bản PDF không hợp lệ.");
+  if (!buffer.subarray(0,1024).includes(Buffer.from("%PDF-"))) throw new Error("Tệp tải lên không phải PDF hợp lệ.");
+  const key = `pdf-originals/${id}_v${version}.pdf`;
+  await putFile(key,buffer,"application/pdf");
+  return { filePath: key, relativeUrl: `/api/storage/pdf/${id}`, fileSize: buffer.length };
 }
-
-/**
- * Lấy đường dẫn file PDF gốc
- */
-export function getOriginalPdfPath(bookId: string, version?: number): string | null {
-  ensureStorageDirs();
-  const safeId = bookId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  
-  if (version !== undefined) {
-    const specificPath = path.join(PDF_DIR, `${safeId}_v${version}.pdf`);
-    if (fs.existsSync(specificPath)) return specificPath;
-  }
-
-  // Tìm phiên bản mới nhất
-  const files = fs.readdirSync(PDF_DIR).filter((f) => f.startsWith(`${safeId}_v`) && f.endsWith(".pdf"));
-  if (files.length === 0) return null;
-
-  // Sắp xếp theo version giảm dần
-  files.sort().reverse();
-  return path.join(PDF_DIR, files[0]);
+export async function getOriginalPdf(bookId: string, version?: number): Promise<StoredFile | null> {
+  const id = safeBookId(bookId);
+  if (version !== undefined) return getFile(`pdf-originals/${id}_v${version}.pdf`);
+  const prefix = `pdf-originals/${id}_v`;
+  const keys = (await listFileKeys(prefix)).filter(key => /^\d+\.pdf$/.test(key.slice(prefix.length)));
+  keys.sort((a,b) => Number(b.slice(prefix.length,-4))-Number(a.slice(prefix.length,-4)));
+  return keys[0] ? getFile(keys[0]) : null;
 }
-
-/**
- * Lưu ảnh bìa sách
- */
-export async function saveCoverImage(
-  bookId: string,
-  extension: string,
-  buffer: Buffer
-): Promise<{ fileName: string; url: string }> {
-  ensureStorageDirs();
-  const safeExt = extension.replace(/[^a-zA-Z0-9]/g, "") || "jpg";
-  const safeId = bookId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const fileName = `${safeId}_cover_${Date.now()}.${safeExt}`;
-  const fullPath = path.join(COVERS_DIR, fileName);
-
-  await fs.promises.writeFile(fullPath, buffer);
-  return {
-    fileName,
-    url: `/api/storage/covers/${fileName}`,
-  };
+export async function saveCoverImage(bookId: string, extension: string, buffer: Buffer): Promise<{ fileName: string; url: string }> {
+  const id = safeBookId(bookId), ext = extension.toLowerCase().replace(/^\./, "");
+  const mime: Record<string,string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" };
+  if (!mime[ext]) throw new Error("Định dạng ảnh bìa không được hỗ trợ.");
+  const fileName = `${id}_cover_${randomUUID()}.${ext}`;
+  await putFile(`covers/${fileName}`, buffer, mime[ext]);
+  return { fileName, url: `/api/storage/covers/${fileName}` };
 }
-
-/**
- * Lấy đường dẫn ảnh bìa
- */
-export function getCoverPath(fileName: string): string | null {
-  ensureStorageDirs();
-  const safeName = path.basename(fileName);
-  const fullPath = path.join(COVERS_DIR, safeName);
-  if (fs.existsSync(fullPath)) return fullPath;
-  return null;
+export async function getCover(fileName: string): Promise<StoredFile | null> {
+  if (!/^[a-zA-Z0-9_.-]+$/.test(fileName) || fileName.includes("..")) return null;
+  return getFile(`covers/${fileName}`);
 }

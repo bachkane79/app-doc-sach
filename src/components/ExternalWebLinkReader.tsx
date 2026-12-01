@@ -1,3 +1,4 @@
+import { activeSegmentMs } from "../utils/activeReadingTime";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Globe,
@@ -46,7 +47,7 @@ export const EXTERNAL_WEB_SESSION_SYNC_EVENT =
 // Giới hạn trần tối đa 60 phút/lượt đối với sách dạng Link ngoài để tránh treo máy qua đêm
 export const MAX_SAFE_EXTERNAL_READING_MINUTES = 60;
 export const MAX_SAFE_EXTERNAL_READING_SECONDS = MAX_SAFE_EXTERNAL_READING_MINUTES * 60; // 3600 giây (60 phút)
-export const AFK_TIMEOUT_SECONDS = 3600;
+export const AFK_TIMEOUT_SECONDS = 180;
 
 function writeExternalStartTimestampToSessionStorage(payload: {
   startTime: number;
@@ -283,8 +284,10 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
   const elapsedSecondsRef = useRef<number>(0);
   const accumulatedMsRef = useRef<number>(0);
   const startTimeRef = useRef<number | null>(null);
+  const lastObservedTickRef = useRef<number | null>(null);
+  const lastInteractionRef = useRef<number>(Date.now());
   const sessionIdRef = useRef<string>(generateReadingSessionId(effectiveUserId));
-  const CLOUD_SYNC_BATCH_MINUTES = 5;
+  const CLOUD_SYNC_BATCH_MINUTES = 1;
   // Lưu chính xác số phút ĐÃ đẩy lên Cloud trong phiên này (bắt đầu từ 0)
   const creditedMinutesRef = useRef<number>(0);
   const [isSavingToCloud, setIsSavingToCloud] = useState<boolean>(false);
@@ -292,8 +295,8 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isIntervalTickingRef = useRef<boolean>(false);
 
-  const [isManuallyPaused, setIsManuallyPaused] = useState<boolean>(false);
-  const isManuallyPausedRef = useRef<boolean>(false);
+  const [isManuallyPaused, setIsManuallyPaused] = useState<boolean>(true);
+  const isManuallyPausedRef = useRef<boolean>(true);
   const bookRef = useRef<Book | null | undefined>(book);
 
   // Trạng thái đồng bộ Firestore trực tiếp trên giao diện đọc
@@ -371,7 +374,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
   // Giới hạn trần tối đa 60 phút/lượt (MAX_SAFE_EXTERNAL_READING_SECONDS)
   const computeExactElapsedMs = useCallback((): number => {
     const activeDelta =
-      startTimeRef.current !== null ? Math.max(0, Date.now() - startTimeRef.current) : 0;
+      startTimeRef.current !== null ? activeSegmentMs(startTimeRef.current, Date.now(), lastObservedTickRef.current, lastInteractionRef.current) : 0;
     return Math.min(
       MAX_SAFE_EXTERNAL_READING_SECONDS * 1000,
       Math.max(0, accumulatedMsRef.current + activeDelta)
@@ -486,7 +489,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
       if (startTimeRef.current !== null) {
         accumulatedMsRef.current = Math.min(
           MAX_SAFE_EXTERNAL_READING_SECONDS * 1000,
-          accumulatedMsRef.current + Math.max(0, now - startTimeRef.current)
+          accumulatedMsRef.current + activeSegmentMs(startTimeRef.current, now, lastObservedTickRef.current, lastInteractionRef.current)
         );
         startTimeRef.current = null;
       }
@@ -546,20 +549,16 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         : generateReadingSessionId(effectiveUserId);
     accumulatedMsRef.current = initialMs;
     creditedMinutesRef.current = 0;
-    // Bắt đầu chạy đồng hồ ngay theo mốc thời gian thực Date.now() và lưu mốc vào sessionStorage
-    startTimeRef.current = now;
-    writeExternalStartTimestampToSessionStorage({
-      startTime: now,
-      sessionId: sessionIdRef.current,
-      bookId: book.id,
-      userId: effectiveUserId,
-    });
+    startTimeRef.current = null;
+    lastObservedTickRef.current = now;
+    lastInteractionRef.current = now;
+    clearExternalStartTimestampInSessionStorage();
     lastPeriodicSaveAtRef.current = now;
     elapsedSecondsRef.current = initialSec;
     setElapsedSeconds(initialSec);
 
-    isManuallyPausedRef.current = false;
-    setIsManuallyPaused(false);
+    isManuallyPausedRef.current = true;
+    setIsManuallyPaused(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     setIsIframeLoaded(false);
@@ -570,7 +569,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
       {
         sessionId: sessionIdRef.current,
         isReading: true,
-        isPaused: false,
+        isPaused: true,
         elapsedSeconds: initialSec,
         accumulatedMs: initialMs,
         lastTickAt: now,
@@ -606,7 +605,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         if (data && data.embeddable === false) {
           const reason =
             data.reason ||
-            "Trang web nguồn hạn chế nhúng trực tiếp trong khung đọc. Bạn có thể bấm \"Mở sách ở Tab mới\" bên dưới để đọc — đồng hồ READ+ vẫn tiếp tục tính giờ theo thời gian thực (tối đa 60 phút/lượt).";
+            "Trang web nguồn hạn chế nhúng trực tiếp trong khung đọc. Bạn có thể bấm \"Mở sách ở Tab mới\" bên dưới để đọc — đồng hồ READ+ sẽ tạm dừng khi rời tab; bấm Tiếp tục khi quay lại.";
           setIframeBlockedReason(reason);
         }
       })
@@ -631,44 +630,17 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "hidden") {
-        // Khi học sinh chuyển sang tab đọc sách ngoài, lưu mốc Date.now() vào sessionStorage
-        if (!isManuallyPausedRef.current && bookRef.current) {
-          const markTs = startTimeRef.current ?? Date.now();
-          startTimeRef.current = markTs;
-          writeExternalStartTimestampToSessionStorage({
-            startTime: markTs,
-            sessionId: sessionIdRef.current,
-            bookId: bookRef.current.id,
-            userId: effectiveUserId,
-          });
-        }
-        return;
-      }
-
-      if (!isManuallyPausedRef.current) {
-        const now = Date.now();
-        const savedExternalMark = readExternalStartTimestampFromSessionStorage(bookRef.current?.id);
-        if (savedExternalMark && savedExternalMark.startTime > 0) {
-          // Tính số phút thực tế khi quay lại tab (trần 60 phút/lượt), đẩy phần phút chưa cộng rồi xóa ngay mốc bắt đầu
-          const elapsedFromRef =
-            startTimeRef.current !== null ? Math.max(0, now - startTimeRef.current) : 0;
-          const elapsedFromMark = Math.max(0, now - savedExternalMark.startTime);
-          accumulatedMsRef.current = Math.min(
-            MAX_SAFE_EXTERNAL_READING_SECONDS * 1000,
-            accumulatedMsRef.current + Math.max(elapsedFromRef, elapsedFromMark)
-          );
-          startTimeRef.current = now;
-          clearExternalStartTimestampInSessionStorage();
-          syncNewlyCompletedMinutesToFirestore(now, true);
-        } else {
-          if (startTimeRef.current === null) {
-            startTimeRef.current = now;
-          }
-          syncNewlyCompletedMinutesToFirestore(now);
-        }
+        pauseTimerAndAccumulate(true);
+        isManuallyPausedRef.current = true;
+        setIsManuallyPaused(true);
+        clearExternalStartTimestampInSessionStorage();
+        syncNewlyCompletedMinutesToFirestore(Date.now(), true);
       }
     };
-
+    const interact = () => { lastInteractionRef.current = Date.now(); };
+    window.addEventListener("pointerdown", interact);
+    window.addEventListener("keydown", interact);
+    window.addEventListener("wheel", interact);
     const handleBeforeUnload = () => {
       clearActiveExternalWebSession(effectiveUserId);
       clearExternalStartTimestampInSessionStorage();
@@ -682,6 +654,9 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     window.addEventListener("pagehide", handleBeforeUnload);
 
     return () => {
+      window.removeEventListener("pointerdown", interact);
+      window.removeEventListener("keydown", interact);
+      window.removeEventListener("wheel", interact);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       window.removeEventListener("focus", handleVisibilityOrFocus);
       window.removeEventListener("beforeunload", handleBeforeUnload);
@@ -728,10 +703,15 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
           return;
         }
 
-        if (startTimeRef.current === null) {
-          startTimeRef.current = now;
+        if (document.visibilityState !== "visible" || now - lastInteractionRef.current >= AFK_TIMEOUT_SECONDS * 1000 ||
+            (lastObservedTickRef.current !== null && now - lastObservedTickRef.current > 2000)) {
+          pauseTimerAndAccumulate(true);
+          isManuallyPausedRef.current = true;
+          setIsManuallyPaused(true);
+          return;
         }
-
+        if (startTimeRef.current === null) startTimeRef.current = now;
+        lastObservedTickRef.current = now;
         const { exactSec } = syncNewlyCompletedMinutesToFirestore(now);
 
         // Giới hạn trần tối đa mỗi lượt đọc sách link ngoài là 60 phút (3600 giây) để tránh treo máy qua đêm
@@ -782,6 +762,8 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         setElapsedSeconds(0);
       }
       isManuallyPausedRef.current = false;
+      lastObservedTickRef.current = now;
+      lastInteractionRef.current = now;
       startTimeRef.current = now;
       setIsManuallyPaused(false);
       saveReadingTimerState(
@@ -944,7 +926,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
   };
 
   // Xác định nhãn trạng thái bộ đếm
-  let timerStatusText = "Đang tính giờ thực (Kể cả đọc Tab mới)";
+  let timerStatusText = "Đang tính giờ đọc";
   let timerStatusColor = "bg-emerald-500/20 text-emerald-300 border-emerald-400/40";
   let dotColor = "bg-emerald-400 animate-ping";
 
@@ -1088,10 +1070,10 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
               rel="noopener noreferrer"
               onClick={handleOpenExternalTabClick}
               className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-emerald-100 text-xs font-bold inline-flex items-center gap-1.5 border border-white/15 transition-colors shrink-0"
-              title="Mở sách ở tab mới (Đồng hồ READ+ vẫn tiếp tục tính giờ tối đa 60 phút/lượt)"
+              title="Mở sách ở tab mới (đồng hồ tạm dừng khi rời READ+)"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Mở Tab mới (Vẫn tính giờ)</span>
+              <span className="hidden lg:inline">Mở Tab mới</span>
             </a>
           )}
 
@@ -1171,13 +1153,13 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
                   Đồng hồ vẫn đang chạy ({formatTimerHHMMSS(elapsedSeconds)})
                 </span>
                 <h3 className="font-serif font-bold text-lg sm:text-xl text-white">
-                  Đọc sách trên Tab mới & Tự động tính giờ
+                  Đọc sách trên Tab mới
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                   {iframeBlockedReason}
                 </p>
                 <p className="text-xs text-emerald-200/80 leading-relaxed">
-                  Hãy bấm <strong>"Mở sách ở Tab mới"</strong> để đọc. Khi đọc xong, quay lại màn hình này và bấm <strong>"Hoàn thành & Lưu phiên đọc"</strong> (tối đa 60 phút/lượt).
+                  Hãy bấm <strong>"Mở sách ở Tab mới"</strong> để đọc. Đồng hồ tạm dừng khi rời READ+. Khi quay lại, bấm Tiếp tục để bắt đầu tính giờ đọc trong READ+.
                 </p>
               </div>
               <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
@@ -1190,7 +1172,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
                     className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-lg"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    <span>Mở sách ở Tab mới (Vẫn tính giờ)</span>
+                    <span>Mở sách ở Tab mới</span>
                   </a>
                 )}
                 <button
@@ -1231,7 +1213,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
               }}
               onError={() => {
                 setIframeBlockedReason(
-                  "Không thể tải trực tiếp vào khung Iframe. Bạn có thể bấm \"Mở sách ở Tab mới\" để đọc trong khi đồng hồ READ+ vẫn tiếp tục tính giờ."
+                  "Không thể tải trực tiếp vào khung Iframe. Bạn có thể bấm \"Mở sách ở Tab mới\" để đọc. Đồng hồ READ+ tạm dừng khi rời tab."
                 );
               }}
             />
@@ -1244,7 +1226,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>
-            Chế độ đọc Link ngoài (Flipbook / Web ngoài): Tính giờ liên tục theo mốc thời gian thực (tối đa 60 phút/lượt) •{" "}
+            Chế độ đọc Link ngoài (Flipbook / Web ngoài): Chỉ tính giờ khi đang đọc trong READ+; tự dừng khi rời tab hoặc không tương tác 3 phút •{" "}
             {durationInfo.isUnderMinimumThreshold
               ? `Cần đọc thêm ${Math.max(0, 60 - elapsedSeconds)} giây để ghi nhận phút tiếp theo`
               : `Đã tích lũy: ${durationInfo.cappedMinutes} phút đọc thực tế (Tự động lưu Firestore)`}
@@ -1277,7 +1259,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
               type="button"
               onClick={() =>
                 setIframeBlockedReason(
-                  "Nếu khung sách bên dưới không hiển thị trên trình duyệt của bạn, hãy bấm \"Mở sách ở Tab mới (Vẫn tính giờ)\" để đọc bình thường."
+                  "Nếu khung sách bên dưới không hiển thị trên trình duyệt của bạn, hãy bấm \"Mở sách ở Tab mới\" để đọc bình thường."
                 )
               }
               className="text-emerald-400 hover:text-emerald-300 underline cursor-pointer"

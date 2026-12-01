@@ -1,3 +1,5 @@
+import { getFile, putFile, deleteFile, pdfFileKey } from "./server/storage/fileStore.ts";
+import { sendStoredFile } from "./server/storage/sendFile.ts";
 import { pool } from "./src/db/index.ts";
 import { asyncRoute } from "./server/http.ts";
 import { readDocument, writeDocument } from "./src/db/documentStore.ts";
@@ -115,7 +117,13 @@ function findUnabridgedBook(query: string, targetId?: string): (typeof UNABRIDGE
   );
 }
 
-const app = express();
+export const app = express();
+app.set("trust proxy", 1);
+app.use("/api", (_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  res.set("Netlify-CDN-Cache-Control", "no-store");
+  next();
+});
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 function isAllowedCorsOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
@@ -716,23 +724,6 @@ Yêu cầu bắt buộc:
 }));
 
 // D1. API Lưu trữ & Phục vụ Tệp PDF Nguyên bản (Binary PDF file storage - Chỉ Admin được tải lên/xóa)
-const PDF_FILES_DIR = path.resolve(process.cwd(), "data", "pdf_files");
-if (!fs.existsSync(PDF_FILES_DIR)) {
-  fs.mkdirSync(PDF_FILES_DIR, { recursive: true });
-}
-
-function resolveSafePdfPath(rawId: string | undefined): string | null {
-  const id = String(rawId || "").trim();
-  if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
-    return null;
-  }
-  const resolved = path.resolve(PDF_FILES_DIR, `${id}.pdf`);
-  if (!resolved.startsWith(PDF_FILES_DIR + path.sep)) {
-    return null;
-  }
-  return resolved;
-}
-
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
@@ -762,76 +753,26 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
 }
 
 app.post("/api/books/pdf-file/:id", asyncRoute(async (req: Request, res: Response) => {
-  try {
-    const isAdmin = await isRequestFromAdmin(req);
-    if (!isAdmin) {
-      return res.status(403).json({
-        error: "Chỉ Quản trị viên (Admin) mới có quyền tải tệp sách PDF lên hệ thống.",
-      });
-    }
-
-    const targetPath = resolveSafePdfPath(req.params.id);
-    if (!targetPath) {
-      return res.status(400).json({ error: "Mã sách không hợp lệ." });
-    }
-    
-    // Nếu body đã được parse bởi express.raw
-    if (Buffer.isBuffer(req.body) && req.body.length > 0) {
-      fs.writeFileSync(targetPath, req.body);
-      return res.json({ success: true, size: req.body.length });
-    }
-
-    // Stream ghi trực tiếp
-    const writeStream = fs.createWriteStream(targetPath);
-    req.pipe(writeStream);
-    writeStream.on("finish", () => {
-      res.json({ success: true });
-    });
-    writeStream.on("error", (err: any) => {
-      console.error("Lỗi ghi tệp PDF:", err);
-      res.status(500).json({ error: "Lỗi ghi tệp PDF trên máy chủ." });
-    });
-  } catch (err: any) {
-    return res.status(500).json({ error: err?.message || "Lỗi lưu tệp PDF." });
-  }
+  if (!(await isRequestFromAdmin(req))) return res.status(403).json({ error: "Chỉ Admin được tải PDF lên." });
+  const key = pdfFileKey(req.params.id);
+  if (!key) return res.status(400).json({ error: "Mã sách không hợp lệ." });
+  if (!Buffer.isBuffer(req.body) || !req.body.subarray(0,1024).includes(Buffer.from("%PDF-"))) return res.status(400).json({ error: "Dữ liệu PDF không hợp lệ." });
+  await putFile(key,req.body,"application/pdf");
+  return res.json({ success: true, size: req.body.length });
 }));
-
-app.get("/api/books/pdf-file/:id", (req: Request, res: Response) => {
-  try {
-    const targetPath = resolveSafePdfPath(req.params.id);
-    if (!targetPath) {
-      return res.status(400).json({ error: "Mã sách không hợp lệ." });
-    }
-    if (!fs.existsSync(targetPath)) {
-      return res.status(404).json({ error: "Không tìm thấy tệp PDF trên máy chủ." });
-    }
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Accept-Ranges", "bytes");
-    return res.sendFile(targetPath);
-  } catch (err: any) {
-    return res.status(500).json({ error: err?.message || "Lỗi đọc tệp PDF." });
-  }
-});
-
+app.get("/api/books/pdf-file/:id", asyncRoute(async (req: Request, res: Response) => {
+  const key = pdfFileKey(req.params.id);
+  if (!key) return res.status(400).json({ error: "Mã sách không hợp lệ." });
+  const file = await getFile(key);
+  if (!file) return res.status(404).json({ error: "Không tìm thấy tệp PDF." });
+  sendStoredFile(req,res,file);
+}));
 app.delete("/api/books/pdf-file/:id", asyncRoute(async (req: Request, res: Response) => {
-  try {
-    const isAdmin = await isRequestFromAdmin(req);
-    if (!isAdmin) {
-      return res.status(403).json({
-        error: "Chỉ Quản trị viên (Admin) mới có quyền xóa tệp PDF khỏi hệ thống.",
-      });
-    }
-    const targetPath = resolveSafePdfPath(req.params.id);
-    if (!targetPath) {
-      return res.status(400).json({ error: "Mã sách không hợp lệ." });
-    }
-    if (fs.existsSync(targetPath)) {
-      fs.unlinkSync(targetPath);
-    }
-    return res.json({ success: true });
-  } catch (err: any) {
-    return res.status(500).json({ error: err?.message || "Lỗi xóa tệp PDF." });
-  }
+  if (!(await isRequestFromAdmin(req))) return res.status(403).json({ error: "Chỉ Admin được xóa PDF." });
+  const key = pdfFileKey(req.params.id);
+  if (!key) return res.status(400).json({ error: "Mã sách không hợp lệ." });
+  await deleteFile(key);
+  return res.json({ success: true });
 }));
 
 // D. API lưu trữ vĩnh viễn sách đã được Admin tải lên & công khai ngay lập tức trong thư viện đọc chung
@@ -4848,31 +4789,31 @@ Trả về đúng JSON chuẩn (không markdown):
 // Register /api/books/:id aliases after specific /api/books/* endpoints.
 app.use("/api", publicRouter);
 
-async function startServer() {
-  // Fail startup clearly if migrations were not applied to the configured database.
-  await pool.query("select key from app_documents limit 0");
-  app.use("/api", (error: Error, _req: Request, res: Response, _next: express.NextFunction) => {
-    console.warn("[API] Request failed:", error.message);
-    if (!res.headersSent) res.status(500).json({ error: "Không thể xử lý yêu cầu. Vui lòng thử lại." });
-  });
+let initialization: Promise<void> | undefined;
+export function initializeServer(options: { frontendDir?: string; indexHtml?: string } = {}): Promise<void> {
+  return initialization ??= (async () => {
+    await pool.query("select key from app_documents limit 0");
+    await pool.query("select key from app_files limit 0");
+    app.use("/api", (_req: Request, res: Response) => { res.status(404).json({ error: "API không tồn tại." }); });
+    app.use((error: any, _req: Request, res: Response, _next: express.NextFunction) => {
+      const status = error?.type === "entity.too.large" ? 413 : 500;
+      console.warn("[API] Request failed:", error?.message);
+      if (!res.headersSent) res.status(status).json({ error: status === 413 ? "Tệp vượt quá dung lượng cho phép." : "Không thể xử lý yêu cầu. Vui lòng thử lại." });
+    });
+    if (options.indexHtml !== undefined) {
+      app.get("*", (_req,res) => { res.type("html").set("Cache-Control","no-cache").send(options.indexHtml); });
+    } else if (options.frontendDir) {
+      app.use(express.static(options.frontendDir, { index: false }));
+      app.get("*", (_req,res) => res.set("Cache-Control","no-cache").sendFile(path.join(options.frontendDir!,"index.html")));
+    }
+  })();
+}
+export async function startServer() {
+  await initializeServer(process.env.NODE_ENV === "production" ? { frontendDir: path.resolve("dist") } : {});
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
+    const vite = await createViteServer({ server: { middlewareMode: true }, appType: "spa" });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
   }
-
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`[READ+] Server running on port ${PORT}`);
-  });
+  return app.listen(PORT,"0.0.0.0", () => console.log(`[READ+] Server running on port ${PORT}`));
 }
-
-startServer().catch(() => { console.error("Server startup failed. Check DATABASE_URL and run database migrations."); process.exitCode = 1; });

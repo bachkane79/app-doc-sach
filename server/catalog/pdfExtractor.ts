@@ -1,3 +1,4 @@
+import "../runtime/pdfPolyfills.ts";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import path from "path";
 

@@ -29,39 +29,7 @@ import {
   Send,
 } from "lucide-react";
 
-export const GoogleBrandIcon: React.FC<{ className?: string }> = ({
-  className = "w-5 h-5",
-}) => (
-  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
-    <path
-      fill="#4285F4"
-      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-    />
-    <path
-      fill="#34A853"
-      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-    />
-    <path
-      fill="#EA4335"
-      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-    />
-  </svg>
-);
-
-export const FacebookBrandIcon: React.FC<{ className?: string }> = ({
-  className = "w-5 h-5",
-}) => (
-  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-    <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-  </svg>
-);
-
-// Bộ 8 Avatar học thuật / đọc sách đẹp mắt có sẵn
-export const ACADEMIC_AVATAR_PRESETS: { url: string; label: string }[] = [
+const ACADEMIC_AVATAR_PRESETS: { url: string; label: string }[] = [
   {
     url: "https://api.dicebear.com/7.x/notionists/svg?seed=ReaderA&backgroundColor=d8f3dc",
     label: "Học giả Tri thức",
@@ -177,9 +145,6 @@ export const LoginCard: React.FC<AuthCardProps> = ({
     updateProfile,
     changePassword,
     sendPasswordReset,
-    handleGoogleLogin,
-    handleFacebookLogin,
-    completeOAuthFallbackLogin,
     signOut,
     clearAuthMessages,
   } = useAuth();
@@ -229,11 +194,6 @@ export const LoginCard: React.FC<AuthCardProps> = ({
     text: string;
   } | null>(null);
 
-  // Luồng xác thực Google thay thế cho giao thức file:// (Electron / APK local)
-  const [isGoogleFallbackOpen, setIsGoogleFallbackOpen] = useState(false);
-  const [googleFallbackEmail, setGoogleFallbackEmail] = useState("");
-  const [googleFallbackName, setGoogleFallbackName] = useState("");
-
   useEffect(() => {
     if (user) {
       setProfileName(user.name || "");
@@ -242,16 +202,6 @@ export const LoginCard: React.FC<AuthCardProps> = ({
       setProfileAvatar(user.avatar || AVATAR_PRESETS[0]);
     }
   }, [user]);
-
-  useEffect(() => {
-    const handleOpenGoogleFallback = () => {
-      setIsGoogleFallbackOpen(true);
-    };
-    window.addEventListener("readplus:open-google-fallback", handleOpenGoogleFallback);
-    return () => {
-      window.removeEventListener("readplus:open-google-fallback", handleOpenGoogleFallback);
-    };
-  }, []);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -425,19 +375,6 @@ export const LoginCard: React.FC<AuthCardProps> = ({
         type: "error",
         text: res.error || "Không thể đổi mật khẩu. Vui lòng kiểm tra lại mật khẩu hiện tại.",
       });
-    }
-  };
-
-  const handleGoogleFallbackSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const ok = await completeOAuthFallbackLogin({
-      email: googleFallbackEmail,
-      displayName: googleFallbackName || googleFallbackEmail.split("@")[0] || "Độc giả Google",
-      provider: "google",
-    });
-    if (ok) {
-      setIsGoogleFallbackOpen(false);
-      onSuccess?.();
     }
   };
 
@@ -1245,51 +1182,6 @@ export const LoginCard: React.FC<AuthCardProps> = ({
               )}
             </AnimatePresence>
 
-            {/* Luồng xác thực Google thay thế mượt mà khi chạy trên giao thức file:// (Electron / APK local) */}
-            {isGoogleFallbackOpen && (
-              <form
-                onSubmit={handleGoogleFallbackSubmit}
-                className="p-3.5 rounded-2xl bg-sky-50/80 dark:bg-slate-800/90 border border-sky-200 dark:border-sky-800/60 space-y-2.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-stone-800 dark:text-white flex items-center gap-1.5">
-                    <GoogleBrandIcon className="w-4 h-4" />
-                    <span>Kết nối tài khoản Google nhanh</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setIsGoogleFallbackOpen(false)}
-                    className="text-[11px] text-stone-500 hover:text-stone-800 cursor-pointer"
-                  >
-                    Đóng
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="email"
-                    required
-                    value={googleFallbackEmail}
-                    onChange={(e) => setGoogleFallbackEmail(e.target.value)}
-                    placeholder="Nhập Gmail của bạn (vd: ten@gmail.com)..."
-                    className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-stone-900 dark:text-white focus:outline-none focus:border-[#2D6A4F]"
-                  />
-                  <input
-                    type="text"
-                    value={googleFallbackName}
-                    onChange={(e) => setGoogleFallbackName(e.target.value)}
-                    placeholder="Tên hiển thị Google..."
-                    className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-stone-900 dark:text-white focus:outline-none focus:border-[#2D6A4F]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="w-full py-2 px-3 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-bold cursor-pointer"
-                >
-                  Tiếp tục với tài khoản Google này
-                </button>
-              </form>
-            )}
-
             {/* 1-Click Guest Mode & OAuth Options */}
             <div className="pt-2 border-t border-stone-200/80 dark:border-slate-800 space-y-2.5">
               <button
@@ -1302,32 +1194,7 @@ export const LoginCard: React.FC<AuthCardProps> = ({
                 <span>Tiếp tục với tư cách Khách (Guest) — Đọc sách ngay</span>
               </button>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={Boolean(isAuthProcessing)}
-                  onClick={async () => {
-                    const ok = await handleGoogleLogin();
-                    if (ok) onSuccess?.();
-                  }}
-                  className="py-2 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-50 dark:hover:bg-slate-700 text-xs font-semibold text-stone-700 dark:text-slate-200 flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <GoogleBrandIcon className="w-4 h-4" />
-                  <span>Google</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(isAuthProcessing)}
-                  onClick={async () => {
-                    const ok = await handleFacebookLogin();
-                    if (ok) onSuccess?.();
-                  }}
-                  className="py-2 px-3 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-xs font-semibold text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <FacebookBrandIcon className="w-4 h-4" />
-                  <span>Facebook</span>
-                </button>
-              </div>
+
             </div>
           </div>
         )}

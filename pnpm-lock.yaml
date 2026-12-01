@@ -17,6 +17,12 @@ importers:
       '@google/genai':
         specifier: ^3.6.1
         version: 3.6.1
+      '@napi-rs/canvas':
+        specifier: 1.2.1
+        version: 1.2.1
+      '@netlify/server':
+        specifier: ^0.1.6
+        version: 0.1.6
       '@tailwindcss/vite':
         specifier: ^4.3.3
         version: 4.3.5(vite@8.3.8(@types/node@22.20.7)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.15))
@@ -126,6 +132,10 @@ importers:
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
+    optionalDependencies:
+      '@napi-rs/canvas-linux-x64-gnu':
+        specifier: 1.2.1
+        version: 1.2.1
 
 packages:
 
@@ -1122,6 +1132,14 @@ packages:
     peerDependencies:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2
+
+  '@netlify/server@0.1.6':
+    resolution: {integrity: sha512-EmCZwqmAy0ODR1FJjK7jixjxeSVthV0UdEtycYD4cH6zsdimPz21FWmDJEi0XZqTX9XQ7ypsAgPPg8mOUCL4RQ==}
+    engines: {node: '>=22.12.0'}
+
+  '@netlify/types@3.3.1':
+    resolution: {integrity: sha512-LwPy3VpwMTETniJEgLr67yP8Rt8eORZaQ/NwVXhOOkv9q1F2SANSoJbfkhEmyLpwQ/aoPTAi0bULBDlFHXwEQA==}
+    engines: {node: '>=22.12.0'}
 
   '@nodable/entities@3.1.0':
     resolution: {integrity: sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ==}
@@ -4514,7 +4532,6 @@ snapshots:
       '@napi-rs/canvas-linux-x64-musl': 1.2.1
       '@napi-rs/canvas-win32-arm64-msvc': 1.2.1
       '@napi-rs/canvas-win32-x64-msvc': 1.2.1
-    optional: true
 
   '@napi-rs/wasm-runtime@1.2.6(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)':
     dependencies:
@@ -4522,6 +4539,16 @@ snapshots:
       '@emnapi/runtime': 2.0.0-beta.2
       '@tybys/wasm-util': 0.10.5
     optional: true
+
+  '@netlify/server@0.1.6':
+    dependencies:
+      '@netlify/types': 3.3.1
+      ws: 8.23.0
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+
+  '@netlify/types@3.3.1': {}
 
   '@nodable/entities@3.1.0':
     optional: true

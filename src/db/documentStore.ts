@@ -45,7 +45,7 @@ export async function readDocument<T>(key: string, fallback: T, legacyPath?: str
     const stored = await client.query("select payload from app_documents where key=$1", [key]);
     if (stored.rows[0]) return stored.rows[0].payload as T;
     let initial = fallback;
-    if (legacyPath && fs.existsSync(legacyPath)) {
+    if (process.env.NODE_ENV !== "production" && legacyPath && fs.existsSync(legacyPath)) {
       try { initial = JSON.parse(fs.readFileSync(legacyPath, "utf8")) as T; } catch {}
     }
     await client.query("insert into app_documents (key,payload) values ($1,$2::jsonb)", [key, JSON.stringify(initial)]);

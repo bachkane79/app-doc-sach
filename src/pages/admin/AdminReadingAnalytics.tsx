@@ -391,6 +391,21 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     void loadSystemAnalytics(false);
   }, [user, loadSystemAnalytics]);
 
+  useEffect(() => {
+    if (!user) return;
+    const refresh = () => {
+      if (document.visibilityState === 'visible') void loadSystemAnalytics(true);
+    };
+    const interval = window.setInterval(refresh, 30_000);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+    };
+  }, [user?.uid, loadSystemAnalytics]);
+
   // Nút công cụ Quét & Khôi phục dữ liệu lịch sử thực tế (Không bơm dữ liệu mẫu)
   const handleCleanAndRecalculateRealData = async () => {
     setIsCleaning(true);

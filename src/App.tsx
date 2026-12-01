@@ -53,6 +53,7 @@ import {
   upsertReadingSessionById,
   computeUserReadingTotalsFromSessions,
   flushUnsyncedReadingSessionsToServer,
+  flushPendingPaperSessionsToServer,
   markSessionMinutesCredited,
 } from "./utils/readingTimerStorage";
 import { useAuth, ADMIN_EMAIL, isEmailSystemAdmin } from "./contexts/AuthContext";
@@ -3478,18 +3479,6 @@ function AppContent() {
 
       for (const s of rawSessionList) {
         if (s.id && seenStudentSessIds.has(s.id)) continue;
-        const normTitle = s.bookTitle.toLowerCase().replace(/\s*\(.*?\)/g, "").trim();
-        const isDoubleSubmit = dedupStudentSessions.some((existing) => {
-          const existTitle = existing.bookTitle.toLowerCase().replace(/\s*\(.*?\)/g, "").trim();
-          return (
-            existTitle === normTitle &&
-            existing.minutes === s.minutes &&
-            s.timestampMs > 0 &&
-            existing.timestampMs > 0 &&
-            Math.abs(s.timestampMs - existing.timestampMs) < 5000
-          );
-        });
-        if (isDoubleSubmit) continue;
         if (s.id) seenStudentSessIds.add(s.id);
         dedupStudentSessions.push(s);
       }
@@ -3829,8 +3818,8 @@ function AppContent() {
           const pMins = Math.round(Number(raw.durationMinutes ?? raw.minutes) || 0);
           const pId = String(raw?.id || "").trim();
           if (pId && pDate && pMins > 0) {
-            sessionDocsById.set(`paper-${pId}`, {
-              id: `paper-${pId}`,
+            sessionDocsById.set(pId, {
+              id: pId,
               dateIso: pDate,
               bookTitle: raw.bookTitle || "Sách giấy",
               minutes: pMins,
@@ -3866,6 +3855,7 @@ function AppContent() {
       loading = true;
       retryHydration = false;
       try {
+        await flushPendingPaperSessionsToServer();
         await flushUnsyncedReadingSessionsToServer();
         if (!cancelled) await hydrateFromSql();
       } finally {
@@ -5456,7 +5446,7 @@ function AppContent() {
             bookId: resolvedBookId || "",
             bookTitle: resolvedBookTitle,
             author: resolvedBookAuthor,
-            source: "ebook_timer",
+            source: effectiveSessionId.startsWith("paper-") ? "paper_camera" : "ebook_timer",
           });
 
           if (!sessionWriteResult.ok) {
@@ -5604,7 +5594,8 @@ function AppContent() {
 
   const handleCompletePaperReadingSession = useCallback(
     (session: PaperReadingSession) => {
-      const minutesToRecord = Math.max(1, Math.min(90, Number(session.durationMinutes) || 1));
+      const minutesToRecord = Math.min(90, Math.max(0, Math.floor(Number(session.durationSeconds) / 60)));
+      if (minutesToRecord < 1) return;
       const pagesToRecord = Math.max(1, Number(session.pagesReadCount) || 1);
       const canonicalPaperSessionId = session.id || `ps-${Date.now()}`;
       handleRecordReadingSession(

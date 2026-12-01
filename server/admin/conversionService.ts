@@ -1,7 +1,8 @@
+import { trackBackgroundTask } from "../runtime/backgroundTasks.ts";
 import fs from "fs";
 import path from "path";
 import { extractPdfToPages, cleanAndNormalizeVietnamese } from "../catalog/pdfExtractor";
-import { getOriginalPdfPath } from "./storageService";
+import { getOriginalPdf } from "./storageService";
 import {
   getConversionJobRecord,
   upsertConversionJobRecord,
@@ -64,9 +65,9 @@ export async function getConversionJobStatus(jobId: string): Promise<ConversionJ
  */
 export async function startPdfConversionJob(bookId: string, version: number): Promise<string> {
   const jobId = `job_${bookId}_${Date.now()}`;
-  const pdfPath = getOriginalPdfPath(bookId, version);
+  const pdfFile = await getOriginalPdf(bookId, version);
 
-  if (!pdfPath || !fs.existsSync(pdfPath)) {
+  if (!pdfFile) {
     throw new Error(`Không tìm thấy file PDF gốc cho sách ${bookId} (version ${version})`);
   }
 
@@ -96,9 +97,9 @@ export async function startPdfConversionJob(bookId: string, version: number): Pr
     console.warn("Lỗi lưu job khởi đầu vào Cloud SQL:", err);
   }
 
-  runBackgroundConversion(jobId, bookId, pdfPath).catch((err) => {
+  trackBackgroundTask(runBackgroundConversion(jobId, bookId, pdfFile.body).catch((err) => {
     console.error(`[ConversionJob ${jobId}] Lỗi không xử lý được:`, err);
-  });
+  }));
 
   return jobId;
 }
@@ -106,7 +107,7 @@ export async function startPdfConversionJob(bookId: string, version: number): Pr
 /**
  * Hàm thực thi việc chuyển đổi từng trang thực tế
  */
-async function runBackgroundConversion(jobId: string, bookId: string, pdfPath: string) {
+async function runBackgroundConversion(jobId: string, bookId: string, pdfBuffer: Buffer) {
   const job = activeJobProgress.get(jobId);
   if (!job) return;
 
@@ -127,14 +128,13 @@ async function runBackgroundConversion(jobId: string, bookId: string, pdfPath: s
       stage: "Đang nạp dữ liệu PDF và bộ phông chữ Unicode CMap...",
     });
 
-    const pdfBuffer = await fs.promises.readFile(pdfPath);
 
     await updateJob({
       progress: 15,
       stage: "Đang bóc tách từng trang văn bản thực tế từ PDF gốc...",
     });
 
-    const extractResult = await extractPdfToPages(pdfBuffer, path.basename(pdfPath));
+    const extractResult = await extractPdfToPages(pdfBuffer, `book-${bookId}.pdf`);
     const totalPages = extractResult.totalPages;
 
     await updateJob({

@@ -1,4 +1,5 @@
 import {
+  customType,
   pgTable,
   text,
   integer,
@@ -209,3 +210,10 @@ export const conversionJobs = pgTable("conversion_jobs", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
+export const appFiles = pgTable("app_files", {
+  key: text("key").primaryKey(), body: bytea("body").notNull(),
+  contentType: text("content_type").notNull(), etag: text("etag").notNull(), size: integer("size").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});

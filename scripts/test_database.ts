@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { pool } from "../src/db/index.ts";
-import { upsertUserProfile, getUserByUid, upsertReadingSession, upsertReadingProgress } from "../src/db/repository.ts";
+import { upsertUserProfile, getUserByUid, upsertReadingSession, upsertReadingProgress, saveReadingCheckpoint, upsertPaperSession } from "../src/db/repository.ts";
 import { readDocument, writeDocument, withDocumentTransaction } from "../src/db/documentStore.ts";
 
 const uid = `readplus-test-${randomUUID()}`;
@@ -25,6 +25,19 @@ try {
   assert.equal((await getUserByUid(uid))?.totalMinutes, 18);
   const profile = await getUserByUid(uid);
   assert.equal((profile?.dailyHistory as Record<string, number>)[day], 18);
+  await Promise.all([5, 3, 5].map(minutes => saveReadingCheckpoint({
+    id: `${sid}-checkpoint`, uid, dateIso: day, minutes, pagesRead: minutes,
+  })));
+  assert.equal((await getUserByUid(uid))?.totalMinutes, 23);
+  await saveReadingCheckpoint({ id: `${sid}-checkpoint`, uid, dateIso: day, minutes: 5, pagesRead: 5 });
+  assert.equal((await getUserByUid(uid))?.totalMinutes, 23);
+  const paper = await upsertPaperSession({ id: `${sid}-paper`, uid, readingDate: day,
+    durationSeconds: 119, durationMinutes: 99, verificationPassed: true });
+  assert.equal(paper.durationMinutes, 1);
+  const latePaper = await upsertPaperSession({ id: `${sid}-paper`, uid, readingDate: day,
+    durationSeconds: 60, durationMinutes: 1, verificationPassed: true });
+  assert.equal(latePaper.durationSeconds, 119);
+  assert.equal(latePaper.durationMinutes, 1);
   await upsertUserProfile(uid, { readingStreak: 1, lastReadDate: day }, { isAdmin: false });
   assert.equal((await getUserByUid(uid))?.readingStreak, 12);
   await upsertReadingProgress(uid, "test-book", { currentPage: 10, lastReadAt: "2026-11-27T08:00:00Z" });
@@ -50,6 +63,7 @@ try {
   // Delete only records created under this unique test account/key.
   await pool.query("delete from reading_progress where uid=$1", [uid]);
   await pool.query("delete from reading_sessions where uid=$1", [uid]);
+  await pool.query("delete from paper_reading_sessions where uid=$1", [uid]);
   await pool.query("delete from users where uid=$1", [uid]);
   await pool.query("delete from app_documents where key=$1", [uid]);
   await pool.end();

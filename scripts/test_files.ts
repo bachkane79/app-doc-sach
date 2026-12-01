@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { pool } from "../src/db/index.ts";
+import { putFile,getFile,deleteFile,pdfFileKey } from "../server/storage/fileStore.ts";
+import { saveOriginalPdfFile,getOriginalPdf,saveCoverImage,getCover } from "../server/admin/storageService.ts";
+import { sendStoredFile } from "../server/storage/sendFile.ts";
+import express from "express";
+const id = `storage-test-${randomUUID()}`;
+const pdf = Buffer.from("%PDF-1.7\nDurable test file\n%%EOF");
+const server = express();
+let listener: ReturnType<typeof server.listen> | undefined;
+try {
+  const key = pdfFileKey(id)!;
+  assert.equal(pdfFileKey("../outside"),null);
+  await putFile(key,pdf,"application/pdf");
+  assert.deepEqual((await getFile(key))?.body,pdf);
+  await putFile(key,Buffer.from("do not replace"),"text/plain",true);
+  assert.deepEqual((await getFile(key))?.body,pdf);
+  await saveOriginalPdfFile(id,2,pdf);
+  await saveOriginalPdfFile(id,10,Buffer.concat([pdf,Buffer.from("latest")]));
+  assert.equal((await getOriginalPdf(id))?.size,pdf.length+6);
+  assert.equal(await getOriginalPdf(id,3),null);
+  const cover = await saveCoverImage(id,"png",Buffer.from([137,80,78,71]));
+  assert.equal((await getCover(cover.fileName))?.contentType,"image/png");
+  server.get("/file",async (req,res) => sendStoredFile(req,res,(await getFile(key))!));
+  listener = server.listen(0,"127.0.0.1");
+  await new Promise<void>(resolve => listener!.once("listening",resolve));
+  const address = listener.address() as {port:number};
+  const url = `http://127.0.0.1:${address.port}/file`;
+  let response = await fetch(url,{headers:{Range:"bytes=0-4"}});
+  assert.equal(response.status,206); assert.equal(await response.text(),"%PDF-");
+  assert.equal(response.headers.get("content-range"),`bytes 0-4/${pdf.length}`);
+  response = await fetch(url,{headers:{Range:"bytes=-5"}});
+  assert.equal(response.status,206); assert.equal(await response.text(),"%%EOF");
+  assert.equal((await fetch(url,{headers:{Range:"bytes=9999-"}})).status,416);
+  response = await fetch(url,{method:"HEAD"}); assert.equal(response.headers.get("content-length"),String(pdf.length));
+  const etag = response.headers.get("etag")!;
+  assert.equal((await fetch(url,{headers:{"If-None-Match":etag}})).status,304);
+  await putFile(key,Buffer.concat([pdf,Buffer.from("new")]),"application/pdf");
+  response = await fetch(url,{headers:{"If-None-Match":etag}}); assert.equal(response.status,200);
+  assert.equal((await response.arrayBuffer()).byteLength,pdf.length+3);
+  await deleteFile(key); assert.equal(await getFile(key),null);
+  console.log("PASS: durable PostgreSQL files, no-overwrite import, numeric PDF versions, covers, ranges, HEAD, ETag and deletion.");
+} finally {
+  if(listener) await new Promise<void>((resolve,reject) => listener!.close(err => err ? reject(err) : resolve()));
+  await pool.query("delete from app_files where position($1 in key)>0",[id]);
+  await pool.end();
+}
