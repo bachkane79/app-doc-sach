@@ -42,6 +42,7 @@ import {
 import {
   loadUsers,
   saveUsers,
+  hashPassword,
   toPublicUser,
   OWNER_ADMIN_EMAIL,
   UserRole,
@@ -432,6 +433,26 @@ adminRouter.get("/notifications", requireAdmin, asyncRoute(async (_req: AdminReq
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
+}));
+
+// Reset a user's password back to the shared initial password and force a change.
+adminRouter.post("/users/reset-password", requireAdmin, asyncRoute(async (req: AdminRequest, res: Response) => {
+  const { email } = (req.body || {}) as { email?: string };
+  const target = String(email || "").trim().toLowerCase();
+  if (!target) return res.status(400).json({ error: "Thiếu email người dùng." });
+  const users = await loadUsers();
+  const user = users.find((u) => u.email.toLowerCase() === target);
+  if (!user) return res.status(404).json({ error: "Không tìm thấy tài khoản với email này." });
+  const { hash, salt } = hashPassword("readplus2026");
+  user.passwordHash = hash;
+  user.passwordSalt = salt;
+  user.mustChangePassword = true;
+  await saveUsers(users);
+  return res.json({
+    success: true,
+    email: user.email,
+    message: `Đã đặt lại mật khẩu của ${user.email} về mật khẩu chung và yêu cầu đổi ngay khi đăng nhập.`,
+  });
 }));
 
 adminRouter.post("/notifications", requireAdmin, asyncRoute(async (req: AdminRequest, res: Response) => {

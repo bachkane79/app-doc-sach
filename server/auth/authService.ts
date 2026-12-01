@@ -53,7 +53,7 @@ export const OWNER_ADMIN_EMAIL = "doanthanhsang26@gmail.com";
 export const SECONDARY_ADMIN_EMAIL = "admin2@readplus.vn";
 export const DEFAULT_READER_EMAIL = "reader@readplus.vn";
 
-function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
+export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
   const actualSalt = salt || crypto.randomBytes(16).toString("hex");
   const derivedKey = crypto.scryptSync(password, actualSalt, 64);
   return {
