@@ -391,20 +391,8 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     void loadSystemAnalytics(false);
   }, [user, loadSystemAnalytics]);
 
-  useEffect(() => {
-    if (!user) return;
-    const refresh = () => {
-      if (document.visibilityState === 'visible') void loadSystemAnalytics(true);
-    };
-    const interval = window.setInterval(refresh, 30_000);
-    window.addEventListener('focus', refresh);
-    window.addEventListener('online', refresh);
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener('online', refresh);
-    };
-  }, [user?.uid, loadSystemAnalytics]);
+  // Each load reads the full system snapshot. Refresh only on opening the page,
+  // explicit requests, or completed data edits so an open report can stay idle.
 
   // Nút công cụ Quét & Khôi phục dữ liệu lịch sử thực tế (Không bơm dữ liệu mẫu)
   const handleCleanAndRecalculateRealData = async () => {
@@ -913,6 +901,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
               : 'Dữ liệu độc giả được lưu trực tiếp trên Cloud SQL PostgreSQL. Bấm "Làm mới" bất cứ lúc nào để cập nhật.'}
           </span>
           {lastUpdatedLabel && <span>Cập nhật lúc: {lastUpdatedLabel}</span>}
+          <span>Bấm “Làm mới” để xem dữ liệu mới nhất.</span>
         </div>
       </div>
 

@@ -1,6 +1,5 @@
 import { getFile, putFile, deleteFile, pdfFileKey } from "./server/storage/fileStore.ts";
 import { sendStoredFile } from "./server/storage/sendFile.ts";
-import { pool } from "./src/db/index.ts";
 import { asyncRoute } from "./server/http.ts";
 import { readDocument, writeDocument } from "./src/db/documentStore.ts";
 import express, { Request, Response } from "express";
@@ -300,16 +299,17 @@ async function generateWithFallback(
   throw lastError || new Error("Không thể tạo nội dung từ Gemini AI lúc này.");
 }
 
-// 1. Health check & API key + Sliding-Window Quota status
-app.get("/api/health", asyncRoute(async (req: Request, res: Response) => {
+// Liveness must not wake Neon. Database access is checked by business requests
+// and the explicit database integration checks, not by uptime probes.
+app.get("/api/health", (_req: Request, res: Response) => {
   const hasKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== "MY_GEMINI_API_KEY");
   res.json({
     status: "ok",
     aiConfigured: hasKey,
-    database: (await pool.query("select 1")).rowCount === 1 ? "connected" : "unavailable",
+    database: "not_checked",
     quotaWindow: getSlidingWindowStats(),
   });
-}));
+});
 
 // ============================================================================
 // GUTENBERG DIRECT SOURCE & VERIFIED TEXT API
@@ -4792,8 +4792,8 @@ app.use("/api", publicRouter);
 let initialization: Promise<void> | undefined;
 export function initializeServer(options: { frontendDir?: string; indexHtml?: string } = {}): Promise<void> {
   return initialization ??= (async () => {
-    await pool.query("select key from app_documents limit 0");
-    await pool.query("select key from app_files limit 0");
+    // A cold start, including an uptime probe, must not open a DB connection.
+    // Schema validation belongs to migrations and explicit integration checks.
     app.use("/api", (_req: Request, res: Response) => { res.status(404).json({ error: "API không tồn tại." }); });
     app.use((error: any, _req: Request, res: Response, _next: express.NextFunction) => {
       const status = error?.type === "entity.too.large" ? 413 : 500;

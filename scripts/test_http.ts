@@ -25,7 +25,7 @@ try {
   uid = registered.data.user.id;
   const token = registered.data.token;
   assert.equal((await request("/api/auth/me", undefined, token)).status, 200);
-  assert.equal((await request("/api/health")).data.database, "connected");
+  assert.equal((await request("/api/health")).data.database, "not_checked");
   assert.equal((await request("/api/books/uploaded")).status, 200);
   assert.equal((await request("/api/books/search?q=")).status, 400);
   const session = await request("/api/db/reading-sessions", {
