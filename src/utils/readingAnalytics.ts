@@ -8,7 +8,7 @@ import {
   ReadingStats,
   StudentExperimentRegistration,
 } from '../types';
-import { sqlApiClient, SqlAdminSnapshot } from '../services/sqlApiClient';
+import { sqlApiClient, SqlAdminSnapshot, getStoredAuthHeader } from '../services/sqlApiClient';
 import {
   safeGetItem,
   safeSetItem,
@@ -3603,8 +3603,9 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
   });
 
   // 1. Tải thêm Phiên đọc sách từ nguồn phụ Backend (nếu có server Express; bỏ qua im lặng ở môi trường static/preview vì đã đọc trực tiếp Firestore)
+  const resolvedAdminHeaders = { ...getStoredAuthHeader(), ...adminAuthHeaders };
   try {
-    const res = await fetch('/api/khkt/reading-sessions');
+    const res = await fetch('/api/khkt/reading-sessions', { headers: resolvedAdminHeaders });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -3713,7 +3714,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   // 2. Tải thêm Phiên đọc sách giấy từ nguồn phụ Backend (nếu có) & Cloud SQL
   try {
-    const res = await fetch('/api/khkt/paper-sessions');
+    const res = await fetch('/api/khkt/paper-sessions?all=true', { headers: resolvedAdminHeaders });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -3746,7 +3747,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   // 3. Tải danh sách Hồ sơ đăng ký KHKT từ Cloud SQL (& nguồn phụ Backend nếu có)
   try {
-    const res = await fetch('/api/khkt/registrations');
+    const res = await fetch('/api/khkt/registrations', { headers: resolvedAdminHeaders });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -5281,7 +5282,7 @@ export async function assignUnassignedRecordToReader(params: {
   try {
     await fetch('/api/khkt/reading-sessions/assign', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getStoredAuthHeader() },
       body: JSON.stringify({
         recordId: record.id,
         targetUid: targetReader.uid,
@@ -6657,7 +6658,7 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
 
   // Quét thêm `/api/khkt/reading-sessions` từ Backend DB nếu có
   try {
-    const res = await fetch('/api/khkt/reading-sessions');
+    const res = await fetch('/api/khkt/reading-sessions', { headers: getStoredAuthHeader() });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();

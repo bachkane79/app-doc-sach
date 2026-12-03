@@ -736,6 +736,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         clearInterval(timerIntervalRef.current);
         timerIntervalRef.current = null;
       }
+      releaseGlobalReadingTimerLock("external-web-reader");
       isIntervalTickingRef.current = false;
     };
   }, [

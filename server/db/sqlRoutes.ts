@@ -41,6 +41,30 @@ function getQueryStr(val: unknown): string | undefined {
   return typeof val === "string" && val.trim() ? val.trim() : undefined;
 }
 
+/**
+ * Require an authenticated matching user (or admin) when modifying a standard account UID.
+ * KHKT experiment IDs (`khkt-cccd-*`) and anonymous `guest` IDs remain supported without login.
+ */
+function ensureUidWriteAccess(
+  req: AuthRequest,
+  res: Response,
+  uid: string,
+  options: { allowGuest?: boolean; actionLabel?: string } = {}
+): boolean {
+  if (req.user?.isAdmin) return true;
+  if (uid.startsWith("khkt-cccd-")) return true;
+  if (options.allowGuest && uid === "guest") return true;
+  if (!req.user) {
+    res.status(401).json({ error: `Yêu cầu đăng nhập để ${options.actionLabel || "cập nhật dữ liệu"}.` });
+    return false;
+  }
+  if (req.user.uid !== uid) {
+    res.status(403).json({ error: "Bạn không có quyền cập nhật dữ liệu của tài khoản khác." });
+    return false;
+  }
+  return true;
+}
+
 // ===== USERS & READING STATS =====
 sqlDbRouter.get("/users/:uid", optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
@@ -83,9 +107,7 @@ sqlDbRouter.put("/users/:uid", optionalAuth, async (req: AuthRequest, res: Respo
       req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
     const isAdmin = Boolean(req.user?.isAdmin);
 
-    // If caller is authenticated via Firebase/session and NOT admin, prevent overwriting a different Firebase UID
-    if (req.user && !isAdmin && !uid.startsWith("khkt-cccd-") && req.user.uid !== uid) {
-      res.status(403).json({ error: "Bạn không có quyền cập nhật hồ sơ của tài khoản khác." });
+    if (!ensureUidWriteAccess(req, res, uid, { actionLabel: "cập nhật hồ sơ" })) {
       return;
     }
 
@@ -124,6 +146,10 @@ sqlDbRouter.post("/reading-sessions", optionalAuth, async (req: AuthRequest, res
       req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : null;
     if (!payload) {
       res.status(400).json({ error: "Thiếu dữ liệu phiên đọc." });
+      return;
+    }
+    const targetUid = typeof payload.uid === "string" ? payload.uid.trim() : "";
+    if (targetUid && !ensureUidWriteAccess(req, res, targetUid, { allowGuest: true, actionLabel: "ghi phiên đọc" })) {
       return;
     }
     const saved = await saveReadingCheckpoint(payload);
@@ -378,7 +404,14 @@ sqlDbRouter.post("/registrations", optionalAuth, async (req: AuthRequest, res: R
       res.status(400).json({ error: "Thiếu thông tin đăng ký." });
       return;
     }
-    const saved = await upsertRegistration(payload);
+    const safePayload = { ...payload };
+    if (!req.user?.isAdmin) {
+      safePayload.status = "pending";
+      delete safePayload.reviewedAt;
+      delete safePayload.reviewedBy;
+      delete safePayload.reviewNote;
+    }
+    const saved = await upsertRegistration(safePayload);
     res.json({ status: "success", registration: saved });
   } catch (err) {
     console.error("[SQL API] POST /registrations failed:", err);
@@ -493,6 +526,9 @@ sqlDbRouter.put(
       const bookId = String(req.params.bookId || "").trim();
       if (!uid || !bookId) {
         res.status(400).json({ error: "Thiếu thông tin người dùng hoặc sách." });
+        return;
+      }
+      if (!ensureUidWriteAccess(req, res, uid, { actionLabel: "lưu tiến độ đọc" })) {
         return;
       }
       const payload =

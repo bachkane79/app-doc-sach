@@ -33,6 +33,7 @@ import {
 import { adminRouter } from "./server/admin/adminApi";
 import { publicRouter } from "./server/admin/publicApi";
 import { sqlDbRouter } from "./server/db/sqlRoutes.ts";
+import { formatVietnamDateTimeLabel, getVietnamDateKey } from "./src/utils/vietnamTime.ts";
 import { authenticateToken } from "./server/admin/adminAuth";
 import {
   registerAuthRoutes,
@@ -3752,13 +3753,14 @@ function parseRequestBody(body: any): Record<string, any> {
 }
 
 // 1. KHKT Student Registrations Endpoints (Cross-Device Sync Server Store)
-app.get("/api/khkt/registrations", asyncRoute(async (_req: Request, res: Response) => {
+app.get("/api/khkt/registrations", requireKhktOwnerAdmin, asyncRoute(async (_req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   const registrations = (await loadKhktRegistrations());
   return res.json({ status: "success", registrations });
 }));
 
 app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) => {
+  const isAdminCaller = await isRequestFromAdmin(req);
   const payload = parseRequestBody(req.body);
   const {
     id,
@@ -3798,8 +3800,7 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
       r.id === deterministicId ||
       (id && r.id === id)
   );
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const nowMs = Date.now();
 
   if (existingIdx >= 0) {
@@ -3815,13 +3816,10 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
     }
 
     const preserveReviewedStatus =
-      isBackgroundSync &&
-      (incomingStatus === "approved" || incomingStatus === "rejected")
+      isAdminCaller && (incomingStatus === "approved" || incomingStatus === "rejected")
         ? incomingStatus
         : isBackgroundSync && (current.status === "approved" || current.status === "rejected")
         ? current.status
-        : incomingStatus === "approved" || incomingStatus === "rejected"
-        ? incomingStatus
         : "pending";
 
     const updatedRecord = {
@@ -3842,15 +3840,15 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
       reviewedAt:
         preserveReviewedStatus === "pending"
           ? undefined
-          : incomingReviewedAt || current.reviewedAt,
+          : (isAdminCaller ? incomingReviewedAt : undefined) || current.reviewedAt,
       reviewedBy:
         preserveReviewedStatus === "pending"
           ? undefined
-          : incomingReviewedBy || current.reviewedBy,
+          : (isAdminCaller ? incomingReviewedBy : undefined) || current.reviewedBy,
       reviewNote:
         preserveReviewedStatus === "pending"
           ? undefined
-          : incomingReviewNote || current.reviewNote,
+          : (isAdminCaller ? incomingReviewNote : undefined) || current.reviewNote,
       updatedAtMs: isBackgroundSync
         ? Math.max(Number(incomingUpdatedAtMs) || 0, Number(current.updatedAtMs) || 0, nowMs)
         : nowMs,
@@ -3861,6 +3859,10 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
     return res.json({ status: "success", registration: updatedRecord, registrations: list });
   }
 
+  const newStatus =
+    isAdminCaller && (incomingStatus === "approved" || incomingStatus === "rejected")
+      ? incomingStatus
+      : "pending";
   const newRecord = {
     id: deterministicId,
     studentName: String(studentName).trim(),
@@ -3871,14 +3873,11 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
     uid: uid ? String(uid) : undefined,
     readingGoalMinutes: Number(readingGoalMinutes) || 25,
     commitmentAccepted: Boolean(commitmentAccepted ?? true),
-    status:
-      incomingStatus === "approved" || incomingStatus === "rejected"
-        ? incomingStatus
-        : "pending",
+    status: newStatus,
     submittedAt: incomingSubmittedAt || nowFormatted,
-    reviewedAt: incomingReviewedAt,
-    reviewedBy: incomingReviewedBy,
-    reviewNote: incomingReviewNote,
+    reviewedAt: isAdminCaller ? incomingReviewedAt : undefined,
+    reviewedBy: isAdminCaller ? incomingReviewedBy : undefined,
+    reviewNote: isAdminCaller ? incomingReviewNote : undefined,
     updatedAtMs: Number(incomingUpdatedAtMs) || nowMs,
   };
 
@@ -3919,8 +3918,7 @@ app.post("/api/khkt/review", requireKhktOwnerAdmin, asyncRoute(async (req: Reque
     (r) => r.id === id || (cleanCccd && r.cccdNumber === cleanCccd)
   );
 
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const nowMs = Date.now();
   const finalNote =
     reviewNote ||
@@ -3989,8 +3987,7 @@ app.post("/api/khkt/community/posts", asyncRoute(async (req: Request, res: Respo
     return res.status(400).json({ error: "Thiếu tiêu đề hoặc nội dung bài viết." });
   }
   const store = (await loadCommunityStore());
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const newPost = {
     ...post,
     id: post.id || `post-${Date.now()}`,
@@ -4039,8 +4036,7 @@ app.post("/api/khkt/community/posts/:postId/comments", asyncRoute(async (req: Re
     return res.status(400).json({ error: "Nội dung bình luận trống." });
   }
   const store = (await loadCommunityStore());
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const newComment = {
     ...comment,
     id: comment.id || `cmt-${Date.now()}`,
@@ -4285,10 +4281,33 @@ async function savePaperSessionsStore(list: any[]) {
 await writeDocument("paper_sessions_legacy", list);
 }
 
-app.get("/api/khkt/paper-sessions", asyncRoute(async (_req: Request, res: Response) => {
+app.get("/api/khkt/paper-sessions", asyncRoute(async (req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-  const sessions = (await loadPaperSessionsStore());
-  return res.json({ status: "success", sessions });
+  const authUser = await authenticateToken(req);
+  const wantAll = req.query.all === "true";
+  if (wantAll && !authUser?.isAdmin) {
+    return res.status(403).json({ error: "Chỉ quản trị viên mới được xem toàn bộ phiên đọc sách giấy." });
+  }
+  const qUid = typeof req.query.uid === "string" ? req.query.uid.trim() : "";
+  const qEmail = typeof req.query.email === "string" ? req.query.email.trim().toLowerCase() : "";
+  const qCccd = typeof req.query.cccdNumber === "string" ? req.query.cccdNumber.replace(/\D/g, "") : "";
+  const sessions = await loadPaperSessionsStore();
+  if (authUser?.isAdmin && (wantAll || (!qUid && !qEmail && !qCccd))) {
+    return res.json({ status: "success", sessions });
+  }
+  const effectiveUid = qUid || authUser?.uid || "";
+  const effectiveEmail = qEmail || (authUser?.email ? authUser.email.toLowerCase() : "");
+  if (!effectiveUid && !effectiveEmail && !qCccd) {
+    return res.status(403).json({ error: "Thiếu thông tin định danh để tải phiên đọc sách giấy." });
+  }
+  const filtered = sessions.filter((s: any) => {
+    if (!s) return false;
+    if (effectiveUid && s.uid === effectiveUid) return true;
+    if (effectiveEmail && String(s.studentEmail || "").toLowerCase() === effectiveEmail) return true;
+    if (qCccd && String(s.cccdNumber || "").replace(/\D/g, "") === qCccd) return true;
+    return false;
+  });
+  return res.json({ status: "success", sessions: filtered });
 }));
 
 app.post("/api/khkt/paper-sessions", asyncRoute(async (req: Request, res: Response) => {
@@ -4304,8 +4323,21 @@ app.post("/api/khkt/paper-sessions", asyncRoute(async (req: Request, res: Respon
 }));
 
 app.delete("/api/khkt/paper-sessions/:id", asyncRoute(async (req: Request, res: Response) => {
+  const authUser = await authenticateToken(req);
+  if (!authUser) {
+    return res.status(401).json({ error: "Yêu cầu đăng nhập để xóa phiên đọc sách giấy." });
+  }
   const { id } = req.params;
   const list = (await loadPaperSessionsStore());
+  const target = list.find((s: any) => s && s.id === id);
+  if (
+    target &&
+    !authUser.isAdmin &&
+    target.uid !== authUser.uid &&
+    (!authUser.email || String(target.studentEmail || "").toLowerCase() !== authUser.email.toLowerCase())
+  ) {
+    return res.status(403).json({ error: "Bạn không có quyền xóa phiên đọc sách giấy của người khác." });
+  }
   const updated = list.filter((s: any) => s && s.id !== id);
   (await savePaperSessionsStore(updated));
   return res.json({ status: "success", sessions: updated });
@@ -4358,7 +4390,7 @@ function sanitizeBackendReadingSessions(rawList: any[]): { list: any[]; changed:
   return { list: cleaned, changed };
 }
 
-app.get("/api/khkt/reading-sessions", asyncRoute(async (_req: Request, res: Response) => {
+app.get("/api/khkt/reading-sessions", requireKhktOwnerAdmin, asyncRoute(async (_req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   const rawSessions = (await loadReadingSessionsStore());
   const { list: sessions, changed } = sanitizeBackendReadingSessions(rawSessions);
@@ -4397,15 +4429,7 @@ app.post("/api/khkt/reading-sessions", asyncRoute(async (req: Request, res: Resp
     userName: userName || (userEmail ? userEmail.split("@")[0] : "Độc giả chưa định danh"),
     cccdNumber,
     studentClass: String(payload.studentClass || "").trim(),
-    dateIso: String(
-      payload.dateIso ||
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: "Asia/Ho_Chi_Minh",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date())
-    ).slice(0, 10),
+    dateIso: String(payload.dateIso || getVietnamDateKey()).slice(0, 10),
     timestampMs: Number(payload.timestampMs) || Date.now(),
     minutes: rawMins,
     pagesRead: rawPages,
@@ -4494,7 +4518,7 @@ app.post("/api/khkt/reading-sessions/assign", requireKhktOwnerAdmin, asyncRoute(
   });
 }));
 
-app.post("/api/khkt/reading-sessions/clean-recalculate", asyncRoute(async (_req: Request, res: Response) => {
+app.post("/api/khkt/reading-sessions/clean-recalculate", requireKhktOwnerAdmin, asyncRoute(async (_req: Request, res: Response) => {
   // Quét và xóa vĩnh viễn các bản ghi lỗi có minutes >= 300 (hoặc 36000) khỏi store
   const rawReading = (await loadReadingSessionsStore());
   const { list: cleanedReading, changed } = sanitizeBackendReadingSessions(rawReading);

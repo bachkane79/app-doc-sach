@@ -26,6 +26,7 @@ import { MyReadingCornerStats } from "./MyReadingCornerStats";
 import { StudentExperimentPortal } from "./StudentExperimentPortal";
 import { LoginCard } from "./LoginModal";
 import { useAuth, ADMIN_EMAIL } from "../contexts/AuthContext";
+import { getVietnamDateOffsetKey, getVietnamWeekDays } from "../utils/vietnamTime";
 
 interface ChallengesViewProps {
   challenges: ReadingChallenge[];
@@ -169,20 +170,18 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
   const completedCount = completedIds.length;
   const challengeProgress = Math.round((completedCount / (resolvedChallenges.length || 1)) * 100);
 
-  // Lịch đọc theo ngày (28 ngày gần nhất từ stats.readingHistoryByDate)
+  // Lịch đọc theo ngày (28 ngày gần nhất theo múi giờ Việt Nam từ stats.readingHistoryByDate)
   const calendarDays = useMemo(() => {
-    const now = new Date();
     const todayMins = Math.max(0, Number(stats.totalMinutesToday) || 0);
     return Array.from({ length: 28 }, (_, idx) => {
-      const d = new Date(now);
-      d.setDate(now.getDate() - (27 - idx));
-      const dateStr = d.toLocaleDateString("en-CA");
+      const dateStr = getVietnamDateOffsetKey(27 - idx);
+      const dayNumber = Number(dateStr.split("-")[2]);
       const historyMins = Math.max(0, Number(stats.readingHistoryByDate?.[dateStr]?.minutes) || 0);
       const isToday = idx === 27;
       const mins = isToday ? Math.max(historyMins, todayMins) : historyMins;
       return {
         dateStr,
-        dayNumber: d.getDate(),
+        dayNumber,
         minutes: mins,
         isRead: mins >= 10,
         isToday,
@@ -191,22 +190,14 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
   }, [stats.totalMinutesToday, stats.readingHistoryByDate]);
 
   const weekData = useMemo(() => {
-    const now = new Date();
-    const todayIdx = (now.getDay() + 6) % 7; // 0 = T2 ... 6 = CN
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - todayIdx);
-    const days = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
     const todayMins = Math.max(0, Number(stats.totalMinutesToday) || 0);
-    return days.map((day, idx) => {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + idx);
-      const dateStr = d.toLocaleDateString("en-CA");
+    return getVietnamWeekDays().map(({ day, dateStr, isToday }) => {
       const historyMins = Math.max(0, Number(stats.readingHistoryByDate?.[dateStr]?.minutes) || 0);
-      const minutes = idx === todayIdx ? Math.max(historyMins, todayMins) : historyMins;
+      const minutes = isToday ? Math.max(historyMins, todayMins) : historyMins;
       return {
         day,
         minutes,
-        isToday: idx === todayIdx,
+        isToday,
       };
     });
   }, [stats.totalMinutesToday, stats.readingHistoryByDate]);

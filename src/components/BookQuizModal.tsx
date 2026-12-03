@@ -8,6 +8,7 @@ import {
 } from "../types";
 import { getQuizForBook } from "../data/bookQuizzes";
 import { QuizCameraProctor } from "./QuizCameraProctor";
+import { formatVietnamTimeAndDate, getVietnamDateKey } from "../utils/vietnamTime";
 import {
   ShieldAlert,
   ShieldCheck,
@@ -164,7 +165,7 @@ export const BookQuizModal: React.FC<BookQuizModalProps> = ({
       percentage,
       passed,
       violations: [...violationsRef.current],
-      completedAt: new Date().toLocaleTimeString("vi-VN") + " - " + new Date().toLocaleDateString("vi-VN"),
+      completedAt: formatVietnamTimeAndDate(),
       timeTakenSeconds: quiz.timeLimitMinutes * 60 - secondsRemaining,
       disqualified,
       disqualifiedReason,
@@ -212,7 +213,7 @@ export const BookQuizModal: React.FC<BookQuizModalProps> = ({
       const activeName = matchedReg?.studentName || user?.name || "";
       const activeCccd = matchedReg?.cccdNumber || savedCccd || "";
       const activeClass = matchedReg?.className || "";
-      const localDateIso = new Date().toLocaleDateString("en-CA");
+      const localDateIso = getVietnamDateKey();
 
       if (activeUid) {
         const quizKey = `readplus_quiz_results_${activeUid}`;

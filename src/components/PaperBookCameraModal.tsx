@@ -3,7 +3,8 @@ import { activeSegmentMs, completedReadingMinutes, MAX_READING_SECONDS } from ".
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Book, PaperReadingSession, PaperVerificationQuestion } from "../types";
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
-import { sqlApiClient } from "../services/sqlApiClient";
+import { sqlApiClient, getStoredAuthHeader } from "../services/sqlApiClient";
+import { formatVietnamDateTimeLabel } from "../utils/vietnamTime";
 import {
   Camera,
   X,
@@ -121,25 +122,33 @@ export async function fetchAllPaperReadingSessionsFromCloud(filter?: {
   }
 
   // Server API (legacy disk + Cloud SQL)
-  try {
-    const res = await fetch(`/api/khkt/paper-sessions?_t=${Date.now()}`, {
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data?.sessions)) {
-        for (const item of data.sessions) {
-          if (item && item.id) {
-            byId.set(item.id, { ...(byId.get(item.id) || {}), ...item });
-          }
-        }
-      }
-    }
-  } catch {}
-
   const hasScopedIdentity = Boolean(
     filter?.uid?.trim() || filter?.email?.trim() || filter?.cccdNumber?.trim()
   );
+  if (filter?.isAdmin || hasScopedIdentity) {
+    try {
+      const qs = new URLSearchParams({ _t: String(Date.now()) });
+      if (filter?.isAdmin) qs.set("all", "true");
+      if (filter?.uid?.trim()) qs.set("uid", filter.uid.trim());
+      if (filter?.email?.trim()) qs.set("email", filter.email.trim());
+      if (filter?.cccdNumber?.trim()) qs.set("cccdNumber", filter.cccdNumber.trim());
+      const res = await fetch(`/api/khkt/paper-sessions?${qs.toString()}`, {
+        cache: "no-store",
+        headers: getStoredAuthHeader(),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.sessions)) {
+          for (const item of data.sessions) {
+            if (item && item.id) {
+              byId.set(item.id, { ...(byId.get(item.id) || {}), ...item });
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   if (filter?.isAdmin || hasScopedIdentity) {
     try {
       const sqlSessions = await sqlApiClient.listPaperSessions(
@@ -172,6 +181,7 @@ export async function deletePaperReadingSessionEverywhere(sessionId: string): Pr
   try {
     await fetch(`/api/khkt/paper-sessions/${encodeURIComponent(sessionId)}`, {
       method: "DELETE",
+      headers: getStoredAuthHeader(),
     });
   } catch {}
   if (sessionId) {
@@ -1103,10 +1113,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     const finalSeconds = Math.min(MAX_READING_SECONDS, Math.max(0, elapsedSeconds));
     const finalMinutes = completedReadingMinutes(finalSeconds);
     if (finalMinutes < 1) return;
-    const nowFormatted =
-      new Date().toLocaleDateString("vi-VN") +
-      " • " +
-      new Date().toTimeString().slice(0, 5);
+    const nowFormatted = formatVietnamDateTimeLabel();
     const todayIso = getVietnamDateKey();
 
     const primaryImage =

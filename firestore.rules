@@ -117,44 +117,52 @@ service cloud.firestore {
       allow create, update, delete: if isSystemAdmin() && isValidId(jobId);
     }
 
-    // 6. User Profiles & Per-User Reading Progress (Giữ luồng học sinh; chặn tự nâng quyền admin & khóa xóa)
+    // 6. User Profiles & Per-User Reading Progress (Chặn đọc lén toàn bộ danh sách, chặn ghi hộ tài khoản khác)
     match /users/{userId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(userId) && isValidUserPayload(request.resource.data);
+      allow get: if isOwner(userId) || isSystemAdmin();
+      allow list: if isSystemAdmin();
+      allow create, update: if (isOwner(userId) || isSystemAdmin()) && isValidId(userId) && isValidUserPayload(request.resource.data);
       allow delete: if isOwner(userId) || isSystemAdmin();
 
       match /reading_progress/{bookId} {
-        allow get, list: if true;
-        allow create, update: if isValidId(bookId);
+        allow get, list: if isOwner(userId) || isSystemAdmin();
+        allow create, update: if (isOwner(userId) || isSystemAdmin()) && isValidId(bookId);
         allow delete: if isOwner(userId) || isSystemAdmin();
       }
     }
 
-    // 7. Hồ sơ Đăng ký Thực nghiệm KHKT (Học sinh đăng ký/cập nhật; CHỈ Admin được xóa)
+    // 7. Hồ sơ Đăng ký Thực nghiệm KHKT (Bảo vệ dữ liệu CCCD; chỉ Admin được xem toàn bộ hoặc duyệt/xóa)
     match /khkt_registrations/{registrationId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(registrationId) && isValidKhktRegistration(request.resource.data);
+      allow get: if isSystemAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow list: if isSystemAdmin();
+      allow create, update: if isSignedIn()
+        && isValidId(registrationId)
+        && isValidKhktRegistration(request.resource.data)
+        && (isSystemAdmin() || !request.resource.data.keys().hasAny(['status']) || request.resource.data.status == 'pending');
       allow delete: if isSystemAdmin() && isValidId(registrationId);
     }
 
-    // 8. Hồ sơ Phiên Đọc Sách Giấy & Minh Chứng Xác Minh AI (Học sinh nộp; CHỈ Admin được xóa)
+    // 8. Hồ sơ Phiên Đọc Sách Giấy & Minh Chứng Xác Minh AI (Học sinh nộp; CHỈ Admin được xem toàn bộ và xóa)
     match /paper_reading_sessions/{sessionId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(sessionId) && isValidPaperSession(request.resource.data);
+      allow get: if isSystemAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow list: if isSystemAdmin();
+      allow create, update: if isSignedIn() && isValidId(sessionId) && isValidPaperSession(request.resource.data);
       allow delete: if isSystemAdmin() && isValidId(sessionId);
     }
 
-    // 9. Lịch sử Phiên Đọc Sách Trực Tuyến & Bài Thi Quiz Toàn Hệ Thống (Học sinh ghi; CHỈ Admin được xóa)
+    // 9. Lịch sử Phiên Đọc Sách Trực Tuyến & Bài Thi Quiz Toàn Hệ Thống (Học sinh ghi; CHỈ Admin được xem toàn bộ và xóa)
     match /reading_sessions/{sessionId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(sessionId) && isValidReadingSession(request.resource.data);
+      allow get: if isSystemAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow list: if isSystemAdmin();
+      allow create, update: if isSignedIn() && isValidId(sessionId) && isValidReadingSession(request.resource.data);
       allow delete: if isSystemAdmin() && isValidId(sessionId);
     }
 
     // 10. Nhật ký Đọc sách (Học sinh viết - Giáo viên/Admin đọc và phản hồi; khóa xóa cho Admin hoặc chủ sở hữu đã đăng nhập)
     match /reading_journals/{journalId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(journalId) && isValidReadingJournal(request.resource.data);
+      allow get: if isSystemAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isSystemAdmin();
+      allow create, update: if isSignedIn() && isValidId(journalId) && isValidReadingJournal(request.resource.data);
       allow delete: if isValidId(journalId) && (
         isSystemAdmin() ||
         (isSignedIn() && resource.data.userId == request.auth.uid)

@@ -197,15 +197,9 @@ export function fixCommonOcrMistakesAndCapitalization(rawText: string): string {
     .replace(/\b1\s+khu\s+nhà\b/gi, "một khu nhà")
     .replace(/\b4\s+bên\s+nhà\b/gi, "bốn bên nhà");
 
-  // Tự động viết hoa chữ cái đầu câu sau dấu chấm (.), chấm hỏi (?), chấm than (!) hoặc đầu đoạn mới
+  // Tự động viết hoa chữ cái đầu câu sau dấu chấm (.), chấm hỏi (?), chấm than (!) (kể cả khi xuống dòng sau dấu câu)
   text = text.replace(
     /([.!?]\s+)([a-zàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ])/gu,
-    (_match, prefix: string, letter: string) => `${prefix}${letter.toUpperCase()}`
-  );
-
-  // Tự động viết hoa chữ cái đầu đoạn sau dấu xuống dòng (nếu mở đầu bằng chữ thường sau dấu câu hoặc đầu văn bản)
-  text = text.replace(
-    /(^|\n\s*)([a-zàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ])/gu,
     (_match, prefix: string, letter: string) => `${prefix}${letter.toUpperCase()}`
   );
 

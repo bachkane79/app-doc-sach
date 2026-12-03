@@ -15,6 +15,7 @@ import {
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
 import { useAuth, ADMIN_EMAIL } from "../contexts/AuthContext";
 import { getVietnamDateKey } from "../utils/readingAnalytics";
+import { formatVietnamDateTimeLabel } from "../utils/vietnamTime";
 import {
   ShieldCheck,
   User as UserCheck,
@@ -831,10 +832,7 @@ export const StudentExperimentPortal: React.FC<StudentExperimentPortalProps> = (
     };
 
     const saveFallbackRegistrationLocally = () => {
-      const nowFormatted =
-        new Date().toLocaleDateString("vi-VN") +
-        " • " +
-        new Date().toTimeString().slice(0, 5);
+      const nowFormatted = formatVietnamDateTimeLabel();
       const deterministicId = `khkt-cccd-${payload.cccdNumber}`;
       const fallbackRecord: StudentExperimentRegistration = {
         id: deterministicId,
@@ -984,10 +982,7 @@ export const StudentExperimentPortal: React.FC<StudentExperimentPortalProps> = (
       return;
     }
     setReviewingId(id);
-    const nowFormatted =
-      new Date().toLocaleDateString("vi-VN") +
-      " • " +
-      new Date().toTimeString().slice(0, 5);
+    const nowFormatted = formatVietnamDateTimeLabel();
     const reviewNote =
       status === "approved"
         ? `Chủ nhân hệ thống (${ADMIN_EMAIL}) đã phê duyệt danh tính CCCD & Lớp. Đã cấp quyền đăng nhập và tương tác Cộng đồng.`
@@ -1033,10 +1028,7 @@ export const StudentExperimentPortal: React.FC<StudentExperimentPortalProps> = (
       return;
     }
     setIsBatchApproving(true);
-    const nowFormatted =
-      new Date().toLocaleDateString("vi-VN") +
-      " • " +
-      new Date().toTimeString().slice(0, 5);
+    const nowFormatted = formatVietnamDateTimeLabel();
     const reviewNote = `Chủ nhân hệ thống (${ADMIN_EMAIL}) đã phê duyệt danh tính CCCD & Lớp. Đã cấp quyền đăng nhập và tương tác Cộng đồng.`;
 
     try {

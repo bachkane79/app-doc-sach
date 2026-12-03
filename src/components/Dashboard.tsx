@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { Book, ReadingStats, StudentExperimentRegistration } from "../types";
+import { getVietnamWeekDays } from "../utils/vietnamTime";
 import {
   BookOpen,
   Upload,
@@ -714,18 +715,10 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
   const displayDaysRead = Math.max(0, rawDaysRead);
 
   const weeklyChartData = useMemo(() => {
-    const now = new Date();
-    const todayIdx = (now.getDay() + 6) % 7; // 0 = T2 ... 6 = CN
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - todayIdx);
-    const days = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
     const todayMins = Math.max(0, stats?.totalMinutesToday ?? readingMinutesToday ?? 0);
-    return days.map((day, idx) => {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + idx);
-      const dateStr = d.toLocaleDateString("en-CA");
+    return getVietnamWeekDays().map(({ day, dateStr, isToday }) => {
       const historyMins = Math.max(0, Number(stats?.readingHistoryByDate?.[dateStr]?.minutes) || 0);
-      const minutes = idx === todayIdx ? Math.max(historyMins, todayMins) : historyMins;
+      const minutes = isToday ? Math.max(historyMins, todayMins) : historyMins;
       return {
         day,
         minutes,
