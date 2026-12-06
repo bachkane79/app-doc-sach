@@ -1,5 +1,19 @@
 import { acquireGlobalReadingTimerLock, releaseGlobalReadingTimerLock, isGlobalReadingTimerOwner } from "../utils/readingTimerStorage";
-import { activeSegmentMs, completedReadingMinutes, MAX_READING_SECONDS } from "../utils/activeReadingTime";
+import {
+  AfkPauseReason,
+  activeSegmentMs,
+  classifyAfkPauseReason,
+  completedReadingMinutes,
+  getAfkWarningRemainingSeconds,
+  MAX_READING_SECONDS,
+  READING_IDLE_TIMEOUT_MS,
+} from "../utils/activeReadingTime";
+import {
+  getAfkAlertCopy,
+  notifyBrowserAfk,
+  playGentleAfkChime,
+} from "../utils/afkNotifier";
+import { AfkReadingAlert } from "./AfkReadingAlert";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Book, PaperReadingSession, PaperVerificationQuestion } from "../types";
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
@@ -445,6 +459,35 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
   const lastPaperInteractionRef = useRef<number>(Date.now());
   const startingRef = useRef(false);
   const submittingRef = useRef(false);
+  const [afkWarningSeconds, setAfkWarningSeconds] = useState<number | null>(null);
+  const afkWarningSecondsRef = useRef<number | null>(null);
+  const [afkAlert, setAfkAlert] = useState<{
+    reason: AfkPauseReason;
+    pausedAtMs: number;
+  } | null>(null);
+
+  const updateAfkWarning = useCallback((next: number | null) => {
+    if (afkWarningSecondsRef.current !== next) {
+      afkWarningSecondsRef.current = next;
+      setAfkWarningSeconds(next);
+    }
+  }, []);
+
+  const triggerAfkAlert = useCallback(
+    (reason: AfkPauseReason, nowMs: number, activeTitle: string) => {
+      updateAfkWarning(null);
+      setAfkAlert({ reason, pausedAtMs: nowMs });
+      if (reason !== "visibility") {
+        playGentleAfkChime();
+      }
+      const copy = getAfkAlertCopy(reason);
+      notifyBrowserAfk(
+        copy.title,
+        `${activeTitle.trim() ? `${activeTitle.trim()}: ` : ""}${copy.description}`
+      );
+    },
+    [updateAfkWarning]
+  );
 
   useEffect(() => {
     if (propStudentName && !studentName) setStudentName(propStudentName);
@@ -546,16 +589,42 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       const now = Date.now();
       const seconds = Math.min(MAX_READING_SECONDS, accumulatedSecondsRef.current +
         activeSegmentMs(activeStartTimestampRef.current, now, lastPaperTickRef.current, lastPaperInteractionRef.current) / 1000);
-      const shouldPause = !isGlobalReadingTimerOwner("paper-reader") || document.visibilityState !== "visible" ||
-        now - lastPaperInteractionRef.current >= 180_000 ||
-        now - (lastPaperTickRef.current ?? now) > 2000 || seconds >= MAX_READING_SECONDS;
+      const lostLock = !isGlobalReadingTimerOwner("paper-reader");
+      const isHidden = document.visibilityState !== "visible";
+      const isIdle = now - lastPaperInteractionRef.current >= READING_IDLE_TIMEOUT_MS;
+      const isSuspended = now - (lastPaperTickRef.current ?? now) > 2000;
+      const reachedMax = seconds >= MAX_READING_SECONDS;
+      const shouldPause = lostLock || isHidden || isIdle || isSuspended || reachedMax;
       accumulatedSecondsRef.current = seconds;
       activeStartTimestampRef.current = shouldPause ? null : now;
       lastPaperTickRef.current = now;
       setElapsedSeconds(Math.floor(seconds));
-      if (shouldPause) setSessionState("paused");
+      if (shouldPause) {
+        setSessionState("paused");
+        if (isHidden || isIdle || isSuspended) {
+          triggerAfkAlert(
+            classifyAfkPauseReason({ isHidden, isIdle, isSuspended }),
+            now,
+            bookTitle
+          );
+        } else if (reachedMax) {
+          updateAfkWarning(null);
+          showToast("Phiên đọc sách giấy đã đạt giới hạn tối đa 90 phút/phiên!");
+        }
+      } else {
+        updateAfkWarning(
+          getAfkWarningRemainingSeconds(
+            now,
+            lastPaperInteractionRef.current,
+            READING_IDLE_TIMEOUT_MS
+          )
+        );
+      }
     };
-    const interact = () => { lastPaperInteractionRef.current = Date.now(); };
+    const interact = () => {
+      lastPaperInteractionRef.current = Date.now();
+      updateAfkWarning(null);
+    };
     const interval = setInterval(tick, 250);
     document.addEventListener("visibilitychange", tick);
     window.addEventListener("pointerdown", interact);
@@ -567,7 +636,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       window.removeEventListener("pointerdown", interact);
       window.removeEventListener("keydown", interact);
     };
-  }, [sessionState]);
+  }, [sessionState, bookTitle, showToast, triggerAfkAlert, updateAfkWarning]);
 
   // Dọn dẹp camera và ObjectURL khi đóng modal hoặc unmount (Chống tràn bộ nhớ trên điện thoại)
   useEffect(() => {
@@ -761,6 +830,8 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     lastPaperInteractionRef.current = Date.now();
     lastPaperTickRef.current = Date.now();
     activeStartTimestampRef.current = Date.now();
+    setAfkAlert(null);
+    updateAfkWarning(null);
     setElapsedSeconds(0);
     readingFinishedAtRef.current = null;
     setSessionState("running");
@@ -783,6 +854,8 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       activeStartTimestampRef.current = null;
     }
     const total = Math.floor(accumulatedSecondsRef.current);
+    setAfkAlert(null);
+    updateAfkWarning(null);
     setElapsedSeconds(total);
     setSessionState("paused");
   };
@@ -795,12 +868,16 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     lastPaperInteractionRef.current = Date.now();
     lastPaperTickRef.current = Date.now();
     activeStartTimestampRef.current = Date.now();
+    setAfkAlert(null);
+    updateAfkWarning(null);
     setSessionState("running");
   };
 
   const handleResetReading = () => {
     activeStartTimestampRef.current = null;
     accumulatedSecondsRef.current = 0;
+    setAfkAlert(null);
+    updateAfkWarning(null);
     setElapsedSeconds(0);
     setSessionState("idle");
   };
@@ -1794,6 +1871,23 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
                         "Đã tạm dừng đồng hồ. Em có thể tiếp tục hoặc chuyển sang Bước 3 Xác minh"}
                     </p>
                   </div>
+
+                  <AfkReadingAlert
+                    variant="banner"
+                    warningSeconds={afkWarningSeconds}
+                    pausedReason={afkAlert?.reason ?? null}
+                    pausedAtMs={afkAlert?.pausedAtMs ?? null}
+                    elapsedSeconds={elapsedSeconds}
+                    bookTitle={bookTitle}
+                    onConfirmActive={() => {
+                      lastPaperInteractionRef.current = Date.now();
+                      updateAfkWarning(null);
+                    }}
+                    onResume={() => {
+                      void handleResumeReading();
+                    }}
+                    onDismiss={() => setAfkAlert(null)}
+                  />
 
                   <div className="flex flex-wrap items-center gap-2">
                     {sessionState === "idle" && (

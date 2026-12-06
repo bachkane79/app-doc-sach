@@ -1,4 +1,15 @@
-import { activeSegmentMs } from "../utils/activeReadingTime";
+import {
+  AfkPauseReason,
+  activeSegmentMs,
+  classifyAfkPauseReason,
+  getAfkWarningRemainingSeconds,
+} from "../utils/activeReadingTime";
+import {
+  getAfkAlertCopy,
+  notifyBrowserAfk,
+  playGentleAfkChime,
+} from "../utils/afkNotifier";
+import { AfkReadingAlert, useAfkDocumentTitle } from "./AfkReadingAlert";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   Book,
@@ -311,6 +322,36 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     );
     const [savedSessionMinutes, setSavedSessionMinutes] = useState<number>(0);
     const [sessionSaveToast, setSessionSaveToast] = useState<string | null>(null);
+    const [afkWarningSeconds, setAfkWarningSeconds] = useState<number | null>(null);
+    const afkWarningSecondsRef = useRef<number | null>(null);
+    const [afkAlert, setAfkAlert] = useState<{
+      reason: AfkPauseReason;
+      pausedAtMs: number;
+    } | null>(null);
+    useAfkDocumentTitle(Boolean(afkAlert), afkWarningSeconds);
+
+    const updateAfkWarning = useCallback((next: number | null) => {
+      if (afkWarningSecondsRef.current !== next) {
+        afkWarningSecondsRef.current = next;
+        setAfkWarningSeconds(next);
+      }
+    }, []);
+
+    const triggerAfkAlert = useCallback(
+      (reason: AfkPauseReason, nowMs: number) => {
+        updateAfkWarning(null);
+        setAfkAlert({ reason, pausedAtMs: nowMs });
+        if (reason !== "visibility") {
+          playGentleAfkChime();
+        }
+        const copy = getAfkAlertCopy(reason);
+        notifyBrowserAfk(
+          copy.title,
+          `${bookRef.current?.title ? `${bookRef.current.title}: ` : ""}${copy.description}`
+        );
+      },
+      [updateAfkWarning]
+    );
     const [linkCopied, setLinkCopied] = useState<boolean>(false);
     const linkCopiedTimerRef = useRef<number | null>(null);
     const [firestoreSyncStatus, setFirestoreSyncStatus] =
@@ -595,6 +636,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       isManuallyPausedRef.current = false;
       isAutoPausedByVisibilityRef.current = false;
       isAutoPausedByAfkRef.current = false;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       isReadingRef.current = restoredMs > 0;
       isPausedRef.current = true;
       elapsedSecondsRef.current = initialSec;
@@ -605,6 +648,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       setSessionPages(sessionPagesRef.current);
       setIsReading(restoredMs > 0);
       setIsPaused(true);
+      setAfkAlert(null);
+      updateAfkWarning(null);
 
       saveReadingTimerState(
         {
@@ -634,6 +679,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     useEffect(() => {
       const pauseForBackground = (sendBeaconOnHide = false) => {
         if (!isReadingRef.current) return;
+        const wasActivelyRunning = !isPausedRef.current && !isManuallyPausedRef.current;
         const now = Date.now();
         if (!isPausedRef.current && activeStartTimeRef.current !== null) {
           accumulatedMsRef.current = Math.min(
@@ -658,6 +704,10 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         setIsPaused(true);
         syncCompletedMinutesToFirestore(exactSec, true);
 
+        if (wasActivelyRunning) {
+          triggerAfkAlert("visibility", now);
+        }
+
         saveReadingTimerState(
           {
             sessionId: sessionIdRef.current,
@@ -677,6 +727,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
 
       const handleUserInteraction = () => {
         lastInteractionAtRef.current = Date.now();
+        updateAfkWarning(null);
       };
 
       const handleVisibilityChange = () => {
@@ -768,6 +819,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
               isPausedRef.current = true;
               setElapsedSeconds(pausedSec);
               setIsPaused(true);
+              triggerAfkAlert("visibility", now);
               saveReadingTimerState(
                 {
                   sessionId: sessionIdRef.current,
@@ -787,8 +839,9 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             }
 
             // 2. Kiểm tra AFK 3 phút (180 giây không tương tác) -> Tự động tạm dừng để chống cộng phút ảo
-            if (now - lastInteractionAtRef.current >= READER_AFK_TIMEOUT_MS ||
-                (lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000)) {
+            const isIdleAfk = now - lastInteractionAtRef.current >= READER_AFK_TIMEOUT_MS;
+            const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
+            if (isIdleAfk || isSuspendedGap) {
               if (activeStartTimeRef.current !== null) {
                 accumulatedMsRef.current = Math.min(
                   MAX_READER_SESSION_SECONDS * 1000,
@@ -820,12 +873,24 @@ export const Reader: React.FC<ReaderProps> = React.memo(
                 },
                 false
               );
-              setSessionSaveToast(
-                "Đã tạm dừng bộ đếm do không tương tác quá 3 phút (AFK). Bấm 'Tiếp tục' để đọc tiếp."
+              triggerAfkAlert(
+                classifyAfkPauseReason({
+                  isHidden: false,
+                  isIdle: isIdleAfk,
+                  isSuspended: isSuspendedGap,
+                }),
+                now
               );
-              window.setTimeout(() => setSessionSaveToast(null), 6000);
               return;
             }
+
+            updateAfkWarning(
+              getAfkWarningRemainingSeconds(
+                now,
+                lastInteractionAtRef.current,
+                READER_AFK_TIMEOUT_MS
+              )
+            );
 
             const currentDateKey = getVietnamDateKey(new Date(now));
             if (currentDateKey !== sessionDateKeyRef.current) {
@@ -1112,6 +1177,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       isAutoPausedByAfkRef.current = false;
       isReadingRef.current = true;
       isPausedRef.current = false;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setIsReading(true);
       setIsPaused(false);
       const exactSec = Math.floor(accumulatedMsRef.current / 1000);
@@ -1153,6 +1220,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       isAutoPausedByVisibilityRef.current = false;
       isAutoPausedByAfkRef.current = false;
       isPausedRef.current = true;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setElapsedSeconds(exactSec);
       setIsPaused(true);
       saveReadingTimerState(
@@ -1199,6 +1268,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       isAutoPausedByAfkRef.current = false;
       isReadingRef.current = true;
       isPausedRef.current = false;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setIsReading(true);
       setIsPaused(false);
       const exactSec = Math.floor(accumulatedMsRef.current / 1000);
@@ -1262,6 +1333,8 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       isManuallyPausedRef.current = false;
       isAutoPausedByVisibilityRef.current = false;
       isAutoPausedByAfkRef.current = false;
+      setAfkAlert(null);
+      updateAfkWarning(null);
 
       const pagesReadCount = Math.max(
         1,
@@ -4489,6 +4562,24 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             <div className="flex-1" onClick={() => setShowTocModal(false)} />
           </div>
         )}
+
+        {/* Pre-AFK Countdown & Persistent AFK Auto-Pause Alert */}
+        <AfkReadingAlert
+          variant="modal"
+          warningSeconds={afkWarningSeconds}
+          pausedReason={afkAlert?.reason ?? null}
+          pausedAtMs={afkAlert?.pausedAtMs ?? null}
+          elapsedSeconds={elapsedSeconds}
+          bookTitle={book.title}
+          onConfirmActive={() => {
+            lastInteractionAtRef.current = Date.now();
+            updateAfkWarning(null);
+          }}
+          onResume={() => {
+            handleResumeReadingSession();
+          }}
+          onDismiss={() => setAfkAlert(null)}
+        />
 
         {/* Floating toast notification */}
         {showToast && (

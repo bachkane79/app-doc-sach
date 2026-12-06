@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { activeSegmentMs, completedReadingMinutes } from '../src/utils/activeReadingTime.ts';
+import {
+  READING_AFK_WARNING_LEAD_MS,
+  activeSegmentMs,
+  classifyAfkPauseReason,
+  completedReadingMinutes,
+  getAfkWarningRemainingSeconds,
+} from '../src/utils/activeReadingTime.ts';
+assert.equal(READING_AFK_WARNING_LEAD_MS, 30_000);
 assert.equal(activeSegmentMs(null, 10000, 9000, 0), 0);
 assert.equal(activeSegmentMs(0, 1000, 750, 0), 1000);
 assert.equal(activeSegmentMs(0, 3_600_000, 1000, 0), 3000);
@@ -8,7 +15,17 @@ assert.equal(activeSegmentMs(5000, 4000, 5000, 5000), 0);
 for (const [seconds, minutes] of [[0,0],[5,0],[59,0],[60,1],[119,1],[120,2],[5400,90],[99999,90],[NaN,0],[Infinity,0]]) {
   assert.equal(completedReadingMinutes(seconds), minutes);
 }
-console.log('PASS: idle, suspended tabs, AFK deadline, clock rollback, whole minutes and session cap.');
+assert.equal(getAfkWarningRemainingSeconds(0, 0), null);
+assert.equal(getAfkWarningRemainingSeconds(149_999, 0), null);
+assert.equal(getAfkWarningRemainingSeconds(150_000, 0), 30);
+assert.equal(getAfkWarningRemainingSeconds(165_000, 0), 15);
+assert.equal(getAfkWarningRemainingSeconds(179_100, 0), 1);
+assert.equal(getAfkWarningRemainingSeconds(180_000, 0), null);
+assert.equal(getAfkWarningRemainingSeconds(NaN, 0), null);
+assert.equal(classifyAfkPauseReason({ isHidden: true, isIdle: true, isSuspended: true }), 'visibility');
+assert.equal(classifyAfkPauseReason({ isHidden: false, isIdle: true, isSuspended: false }), 'idle');
+assert.equal(classifyAfkPauseReason({ isHidden: false, isIdle: false, isSuspended: true }), 'suspended');
+console.log('PASS: idle, suspended tabs, AFK deadline, warning countdown, clock rollback, whole minutes and session cap.');
 
 // Exercise the actual paper finish handler: a short session must leave running
 // state even when validation blocks moving to verification.

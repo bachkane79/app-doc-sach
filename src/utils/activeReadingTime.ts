@@ -1,10 +1,41 @@
 /** Credit only observed activity; a suspended tab must never catch up wall time. */
 export const READING_IDLE_TIMEOUT_MS = 180_000;
+export const READING_AFK_WARNING_LEAD_MS = 30_000;
 export const MAX_READING_SECONDS = 90 * 60;
 /** Minimum cumulative reading minutes on a Vietnam calendar day to earn a streak day. */
 export const MIN_STREAK_MINUTES_PER_DAY = 20;
 /** Date (UTC+7 YYYY-MM-DD) from which the 20-minute daily streak threshold applies. */
 export const STREAK_20_MIN_EFFECTIVE_DATE = "2026-12-06";
+
+export type AfkPauseReason = "idle" | "visibility" | "suspended";
+
+/**
+ * Returns remaining whole seconds during the pre-AFK warning window before auto-pause,
+ * or null when user is active or already past the timeout.
+ */
+export function getAfkWarningRemainingSeconds(
+  now: number,
+  lastInteraction: number,
+  timeoutMs: number = READING_IDLE_TIMEOUT_MS,
+  warningLeadMs: number = READING_AFK_WARNING_LEAD_MS
+): number | null {
+  if (!Number.isFinite(now) || !Number.isFinite(lastInteraction)) return null;
+  const idleMs = Math.max(0, now - lastInteraction);
+  if (idleMs >= timeoutMs - warningLeadMs && idleMs < timeoutMs) {
+    return Math.max(1, Math.ceil((timeoutMs - idleMs) / 1000));
+  }
+  return null;
+}
+
+export function classifyAfkPauseReason(params: {
+  isHidden: boolean;
+  isIdle: boolean;
+  isSuspended: boolean;
+}): AfkPauseReason {
+  if (params.isHidden) return "visibility";
+  if (params.isIdle) return "idle";
+  return "suspended";
+}
 
 /**
  * Preserves legacy (>= 1 min) streak qualification for calendar days strictly before `effectiveDate`,

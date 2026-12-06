@@ -54,11 +54,20 @@ import {
   getVietnamDateKey,
 } from "../utils/readingAnalytics";
 import {
+  AfkPauseReason,
   activeSegmentMs,
+  classifyAfkPauseReason,
   completedReadingMinutes,
+  getAfkWarningRemainingSeconds,
   READING_IDLE_TIMEOUT_MS,
   MAX_READING_SECONDS,
 } from "../utils/activeReadingTime";
+import {
+  getAfkAlertCopy,
+  notifyBrowserAfk,
+  playGentleAfkChime,
+} from "../utils/afkNotifier";
+import { AfkReadingAlert } from "./AfkReadingAlert";
 
 export interface MyReadingCornerStatsProps {
   stats?: ReadingStats;
@@ -169,6 +178,32 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
   const [localAddedSessions, setLocalAddedSessions] = useState<number>(0);
   const [localRecoveredStreak, setLocalRecoveredStreak] = useState<number>(0);
   const [sessionToast, setSessionToast] = useState<string | null>(null);
+  const [afkWarningSeconds, setAfkWarningSeconds] = useState<number | null>(null);
+  const afkWarningSecondsRef = useRef<number | null>(null);
+  const [afkAlert, setAfkAlert] = useState<{
+    reason: AfkPauseReason;
+    pausedAtMs: number;
+  } | null>(null);
+
+  const updateAfkWarning = (next: number | null) => {
+    if (afkWarningSecondsRef.current !== next) {
+      afkWarningSecondsRef.current = next;
+      setAfkWarningSeconds(next);
+    }
+  };
+
+  const triggerAfkAlert = (reason: AfkPauseReason, nowMs: number) => {
+    updateAfkWarning(null);
+    setAfkAlert({ reason, pausedAtMs: nowMs });
+    if (reason !== "visibility") {
+      playGentleAfkChime();
+    }
+    const copy = getAfkAlertCopy(reason);
+    notifyBrowserAfk(
+      copy.title,
+      `${selectedBookRef.current?.title ? `${selectedBookRef.current.title}: ` : ""}${copy.description}`
+    );
+  };
   const [firestoreSyncStatus, setFirestoreSyncStatus] =
     useState<FirestoreSyncStatusDetail | null>(() => getLastFirestoreSyncStatus());
 
@@ -327,9 +362,11 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
   useEffect(() => {
     const markInteraction = () => {
       lastInteractionAtRef.current = Date.now();
+      updateAfkWarning(null);
     };
     const pauseCornerForBackground = () => {
       if (!isReadingRef.current) return;
+      const wasActivelyRunning = !isPausedRef.current && !isManuallyPausedRef.current;
       const now = Date.now();
       if (!isPausedRef.current && activeStartTimeRef.current !== null) {
         accumulatedMsRef.current = Math.min(
@@ -357,6 +394,9 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       isPausedRef.current = true;
       setElapsedSeconds(exactSec);
       setIsPaused(true);
+      if (wasActivelyRunning) {
+        triggerAfkAlert("visibility", now);
+      }
       saveReadingTimerState(
         {
           sessionId: sessionIdRef.current,
@@ -447,6 +487,7 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
             isPausedRef.current = true;
             setElapsedSeconds(pausedSec);
             setIsPaused(true);
+            triggerAfkAlert("visibility", now);
             saveReadingTimerState(
               {
                 sessionId: sessionIdRef.current,
@@ -465,10 +506,9 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
             return;
           }
 
-          if (
-            now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS ||
-            (lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000)
-          ) {
+          const isIdleAfk = now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS;
+          const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
+          if (isIdleAfk || isSuspendedGap) {
             if (activeStartTimeRef.current !== null) {
               accumulatedMsRef.current = Math.min(
                 MAX_READING_SECONDS * 1000,
@@ -507,12 +547,24 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
               },
               false
             );
-            setSessionToast(
-              "Đã tạm dừng bộ đếm do không tương tác quá 3 phút (AFK). Bấm 'Tiếp tục' để đọc tiếp."
+            triggerAfkAlert(
+              classifyAfkPauseReason({
+                isHidden: false,
+                isIdle: isIdleAfk,
+                isSuspended: isSuspendedGap,
+              }),
+              now
             );
-            window.setTimeout(() => setSessionToast(null), 5500);
             return;
           }
+
+          updateAfkWarning(
+            getAfkWarningRemainingSeconds(
+              now,
+              lastInteractionAtRef.current,
+              READING_IDLE_TIMEOUT_MS
+            )
+          );
 
           // Qua nửa đêm theo giờ Việt Nam (UTC+7): tách sang mã phiên mới cho ngày mới
           const currentDateKey = getVietnamDateKey(new Date(now));
@@ -809,6 +861,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     isReadingRef.current = true;
     isPausedRef.current = false;
     isIntegratedReaderOpenRef.current = true;
+    setAfkAlert(null);
+    updateAfkWarning(null);
     setIsReading(true);
     setIsPaused(false);
     setIsIntegratedReaderOpen(true);
@@ -852,6 +906,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     isIntervalTickingRef.current = false;
     releaseGlobalReadingTimerLock("corner-reader");
     stopCameraStream();
+    setAfkAlert(null);
+    updateAfkWarning(null);
 
     const totalSec = Math.min(5400, computeExactCornerElapsedSeconds());
     const totalWholeMinutes = Math.min(90, Math.floor(totalSec / 60));
@@ -1085,6 +1141,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       isAutoPausedByVisibilityRef.current = false;
       isAutoPausedByAfkRef.current = false;
       isPausedRef.current = false;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setIsPaused(false);
       const exactSec = Math.floor(accumulatedMsRef.current / 1000);
       saveReadingTimerState(
@@ -1130,6 +1188,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       isManuallyPausedRef.current = true;
       isAutoPausedByVisibilityRef.current = false;
       isPausedRef.current = true;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setElapsedSeconds(exactSec);
       setIsPaused(true);
       saveReadingTimerState(
@@ -1157,6 +1217,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       timerRef.current = null;
     }
     stopCameraStream();
+    setAfkAlert(null);
+    updateAfkWarning(null);
     lastTickAtRef.current = null;
     activeStartTimeRef.current = null;
     accumulatedMsRef.current = 0;
@@ -2060,6 +2122,28 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
             )}
           </div>
         )}
+
+        <AfkReadingAlert
+          variant="banner"
+          warningSeconds={afkWarningSeconds}
+          pausedReason={afkAlert?.reason ?? null}
+          pausedAtMs={afkAlert?.pausedAtMs ?? null}
+          elapsedSeconds={elapsedSeconds}
+          bookTitle={selectedBook?.title}
+          onConfirmActive={() => {
+            lastInteractionAtRef.current = Date.now();
+            updateAfkWarning(null);
+          }}
+          onResume={() => {
+            if (isPaused) {
+              handlePauseOrResume();
+            } else {
+              setAfkAlert(null);
+            }
+          }}
+          onDismiss={() => setAfkAlert(null)}
+          className="mt-3"
+        />
       </div>
 
       {/* ========================================================================

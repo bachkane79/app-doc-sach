@@ -3,11 +3,20 @@ import { Book, JournalEntry, ReadingJournalDoc, ReadingJournalMood } from "../ty
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
 import { getVietnamDateKey } from "../utils/readingAnalytics";
 import {
+  AfkPauseReason,
   activeSegmentMs,
+  classifyAfkPauseReason,
   completedReadingMinutes,
+  getAfkWarningRemainingSeconds,
   READING_IDLE_TIMEOUT_MS,
   MAX_READING_SECONDS,
 } from "../utils/activeReadingTime";
+import {
+  getAfkAlertCopy,
+  notifyBrowserAfk,
+  playGentleAfkChime,
+} from "../utils/afkNotifier";
+import { AfkReadingAlert } from "./AfkReadingAlert";
 import {
   acquireGlobalReadingTimerLock,
   releaseGlobalReadingTimerLock,
@@ -109,6 +118,29 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
     const isManuallyPausedRef = useRef<boolean>(false);
     const isAutoPausedByVisibilityRef = useRef<boolean>(false);
     const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const [afkWarningSeconds, setAfkWarningSeconds] = useState<number | null>(null);
+    const afkWarningSecondsRef = useRef<number | null>(null);
+    const [afkAlert, setAfkAlert] = useState<{
+      reason: AfkPauseReason;
+      pausedAtMs: number;
+    } | null>(null);
+
+    const updateAfkWarning = (next: number | null) => {
+      if (afkWarningSecondsRef.current !== next) {
+        afkWarningSecondsRef.current = next;
+        setAfkWarningSeconds(next);
+      }
+    };
+
+    const triggerAfkAlert = (reason: AfkPauseReason, nowMs: number) => {
+      updateAfkWarning(null);
+      setAfkAlert({ reason, pausedAtMs: nowMs });
+      if (reason !== "visibility") {
+        playGentleAfkChime();
+      }
+      const copy = getAfkAlertCopy(reason);
+      notifyBrowserAfk(copy.title, copy.description);
+    };
 
     const computeMinutesFromSeconds = (sec: number): number => {
       return completedReadingMinutes(sec);
@@ -131,6 +163,7 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
     useEffect(() => {
       const markInteraction = () => {
         lastInteractionAtRef.current = Date.now();
+        updateAfkWarning(null);
       };
       const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart", "wheel", "pointerdown"];
       events.forEach((ev) => window.addEventListener(ev, markInteraction, { passive: true }));
@@ -157,6 +190,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
         setElapsedSeconds(0);
         setIsReading(false);
         setIsPaused(false);
+        setAfkAlert(null);
+        updateAfkWarning(null);
         onChangeReadingMinutes("0");
       }
     }, [resetSignal, onChangeReadingMinutes]);
@@ -192,6 +227,9 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             }
             setIsPaused(true);
             onChangeReadingMinutes(String(computeMinutesFromSeconds(nextSec)));
+            if (!isManuallyPausedRef.current) {
+              triggerAfkAlert("visibility", now);
+            }
           }
         }
       };
@@ -222,10 +260,9 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             return;
           }
 
-          if (
-            now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS ||
-            (lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000)
-          ) {
+          const isIdleAfk = now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS;
+          const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
+          if (isIdleAfk || isSuspendedGap) {
             if (currentResumeTimestampRef.current !== null) {
               const startAt = currentResumeTimestampRef.current;
               const gained = activeSegmentMs(
@@ -251,8 +288,24 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             onChangeReadingMinutes(String(computeMinutesFromSeconds(pausedSec)));
             isAutoPausedByVisibilityRef.current = true;
             setIsPaused(true);
+            triggerAfkAlert(
+              classifyAfkPauseReason({
+                isHidden: false,
+                isIdle: isIdleAfk,
+                isSuspended: isSuspendedGap,
+              }),
+              now
+            );
             return;
           }
+
+          updateAfkWarning(
+            getAfkWarningRemainingSeconds(
+              now,
+              lastInteractionAtRef.current,
+              READING_IDLE_TIMEOUT_MS
+            )
+          );
 
           const totalMs = computeExactElapsedMs(now);
           const nextSec = Math.min(MAX_READING_SECONDS, Math.floor(totalMs / 1000));
@@ -290,6 +343,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
       lastInteractionAtRef.current = now;
       isManuallyPausedRef.current = false;
       isAutoPausedByVisibilityRef.current = false;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setIsReading(true);
       setIsPaused(false);
     };
@@ -324,6 +379,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
         setElapsedSeconds(exactSec);
         isManuallyPausedRef.current = true;
         isAutoPausedByVisibilityRef.current = false;
+        setAfkAlert(null);
+        updateAfkWarning(null);
         setIsPaused(true);
         const autoMins = computeMinutesFromSeconds(exactSec);
         onChangeReadingMinutes(String(autoMins));
@@ -338,6 +395,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
         lastInteractionAtRef.current = now;
         isManuallyPausedRef.current = false;
         isAutoPausedByVisibilityRef.current = false;
+        setAfkAlert(null);
+        updateAfkWarning(null);
         setIsPaused(false);
       }
     };
@@ -378,6 +437,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
       isAutoPausedByVisibilityRef.current = false;
       setIsReading(false);
       setIsPaused(false);
+      setAfkAlert(null);
+      updateAfkWarning(null);
 
       const finalMinutes = computeMinutesFromSeconds(finalSec);
       onChangeReadingMinutes(String(finalMinutes));
@@ -397,6 +458,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
       elapsedSecondsRef.current = 0;
       isManuallyPausedRef.current = false;
       isAutoPausedByVisibilityRef.current = false;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setElapsedSeconds(0);
       setIsReading(false);
       setIsPaused(false);
@@ -512,6 +575,22 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             )}
           </div>
         </div>
+
+        <AfkReadingAlert
+          variant="banner"
+          warningSeconds={afkWarningSeconds}
+          pausedReason={afkAlert?.reason ?? null}
+          pausedAtMs={afkAlert?.pausedAtMs ?? null}
+          elapsedSeconds={elapsedSeconds}
+          onConfirmActive={() => {
+            lastInteractionAtRef.current = Date.now();
+            updateAfkWarning(null);
+          }}
+          onResume={() => {
+            handleResumeTimer();
+          }}
+          onDismiss={() => setAfkAlert(null)}
+        />
 
         {/* Auto-Synced Real-Time Reading Minutes Row (Không cho phép nhập thủ công) */}
         <div className="pt-3 border-t border-emerald-900/10 dark:border-stone-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">

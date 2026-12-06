@@ -1,4 +1,15 @@
-import { activeSegmentMs } from "../utils/activeReadingTime";
+import {
+  AfkPauseReason,
+  activeSegmentMs,
+  classifyAfkPauseReason,
+  getAfkWarningRemainingSeconds,
+} from "../utils/activeReadingTime";
+import {
+  getAfkAlertCopy,
+  notifyBrowserAfk,
+  playGentleAfkChime,
+} from "../utils/afkNotifier";
+import { AfkReadingAlert, useAfkDocumentTitle } from "./AfkReadingAlert";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Globe,
@@ -364,6 +375,39 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
   // Thông báo lỗi / trạng thái khi bấm lưu
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [afkWarningSeconds, setAfkWarningSeconds] = useState<number | null>(null);
+  const afkWarningSecondsRef = useRef<number | null>(null);
+  const [afkAlert, setAfkAlert] = useState<{
+    reason: AfkPauseReason;
+    pausedAtMs: number;
+  } | null>(null);
+  useAfkDocumentTitle(
+    isOpen && !inline && Boolean(afkAlert),
+    isOpen && !inline ? afkWarningSeconds : null
+  );
+
+  const updateAfkWarning = useCallback((next: number | null) => {
+    if (afkWarningSecondsRef.current !== next) {
+      afkWarningSecondsRef.current = next;
+      setAfkWarningSeconds(next);
+    }
+  }, []);
+
+  const triggerAfkAlert = useCallback(
+    (reason: AfkPauseReason, nowMs: number) => {
+      updateAfkWarning(null);
+      setAfkAlert({ reason, pausedAtMs: nowMs });
+      if (reason !== "visibility") {
+        playGentleAfkChime();
+      }
+      const copy = getAfkAlertCopy(reason);
+      notifyBrowserAfk(
+        copy.title,
+        `${bookRef.current?.title ? `${bookRef.current.title}: ` : ""}${copy.description}`
+      );
+    },
+    [updateAfkWarning]
+  );
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const hasCommittedRef = useRef<boolean>(false);
@@ -564,6 +608,8 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     setIsManuallyPaused(true);
     setErrorMessage(null);
     setNoticeMessage(null);
+    setAfkAlert(null);
+    updateAfkWarning(null);
     setIsIframeLoaded(false);
     setIframeBlockedReason(null);
     hasCommittedRef.current = false;
@@ -633,14 +679,21 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "hidden") {
+        const wasRunning = !isManuallyPausedRef.current;
         pauseTimerAndAccumulate(true);
         isManuallyPausedRef.current = true;
         setIsManuallyPaused(true);
         clearExternalStartTimestampInSessionStorage();
         syncNewlyCompletedMinutesToFirestore(Date.now(), true);
+        if (wasRunning) {
+          triggerAfkAlert("visibility", Date.now());
+        }
       }
     };
-    const interact = () => { lastInteractionRef.current = Date.now(); };
+    const interact = () => {
+      lastInteractionRef.current = Date.now();
+      updateAfkWarning(null);
+    };
     window.addEventListener("pointerdown", interact);
     window.addEventListener("keydown", interact);
     window.addEventListener("wheel", interact);
@@ -671,6 +724,8 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     effectiveUserId,
     pauseTimerAndAccumulate,
     syncNewlyCompletedMinutesToFirestore,
+    triggerAfkAlert,
+    updateAfkWarning,
   ]);
 
   const isUrlInvalid = !embedUrl || !isValidHttpUrl(embedUrl);
@@ -706,13 +761,27 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
           return;
         }
 
-        if (document.visibilityState !== "visible" || now - lastInteractionRef.current >= AFK_TIMEOUT_SECONDS * 1000 ||
-            (lastObservedTickRef.current !== null && now - lastObservedTickRef.current > 2000)) {
+        const isHidden = document.visibilityState !== "visible";
+        const isIdle = now - lastInteractionRef.current >= AFK_TIMEOUT_SECONDS * 1000;
+        const isSuspended =
+          lastObservedTickRef.current !== null && now - lastObservedTickRef.current > 2000;
+        if (isHidden || isIdle || isSuspended) {
           pauseTimerAndAccumulate(true);
           isManuallyPausedRef.current = true;
           setIsManuallyPaused(true);
+          triggerAfkAlert(
+            classifyAfkPauseReason({ isHidden, isIdle, isSuspended }),
+            now
+          );
           return;
         }
+        updateAfkWarning(
+          getAfkWarningRemainingSeconds(
+            now,
+            lastInteractionRef.current,
+            AFK_TIMEOUT_SECONDS * 1000
+          )
+        );
         if (startTimeRef.current === null) startTimeRef.current = now;
         lastObservedTickRef.current = now;
 
@@ -765,6 +834,8 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     isUrlInvalid,
     pauseTimerAndAccumulate,
     syncNewlyCompletedMinutesToFirestore,
+    triggerAfkAlert,
+    updateAfkWarning,
   ]);
 
   if (inline || !isOpen || !book) return null;
@@ -785,6 +856,8 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
       lastObservedTickRef.current = now;
       lastInteractionRef.current = now;
       startTimeRef.current = now;
+      setAfkAlert(null);
+      updateAfkWarning(null);
       setIsManuallyPaused(false);
       saveReadingTimerState(
         {
@@ -805,6 +878,8 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     } else {
       isManuallyPausedRef.current = true;
       setIsManuallyPaused(true);
+      setAfkAlert(null);
+      updateAfkWarning(null);
       pauseTimerAndAccumulate(true);
     }
   };
@@ -1158,6 +1233,27 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
           </button>
         </div>
       )}
+
+      <AfkReadingAlert
+        variant="modal"
+        warningSeconds={afkWarningSeconds}
+        pausedReason={afkAlert?.reason ?? null}
+        pausedAtMs={afkAlert?.pausedAtMs ?? null}
+        elapsedSeconds={elapsedSeconds}
+        bookTitle={book.title}
+        onConfirmActive={() => {
+          lastInteractionRef.current = Date.now();
+          updateAfkWarning(null);
+        }}
+        onResume={() => {
+          if (isManuallyPausedRef.current) {
+            handleToggleManualPause();
+          } else {
+            setAfkAlert(null);
+          }
+        }}
+        onDismiss={() => setAfkAlert(null)}
+      />
 
       {/* KHU VỰC NHÚNG TRÌNH ĐỌC SÁCH <IFRAME> TOÀN MÀN HÌNH */}
       <div className="relative flex-1 w-full h-full bg-slate-900 overflow-hidden">
