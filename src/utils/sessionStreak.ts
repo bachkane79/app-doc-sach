@@ -75,6 +75,10 @@ export function sessionStreakFloor(
     return preserveUnbrokenStreak(previous, lastReadDate, today, bridgedDates);
   }
 
+  if (lastReadDate > sessionDate) {
+    return previous;
+  }
+
   if (lastReadDate === sessionDate) {
     return Math.max(1, previous);
   }

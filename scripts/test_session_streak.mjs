@@ -39,8 +39,11 @@ assert.equal(isStreakUnbrokenAsOf('2026-11-24', '2026-11-26', bridged), true);
 assert.equal(sessionStreakFloor(12, '2026-11-24', '2026-11-26', '2026-11-26', 10, bridged), 12);
 assert.equal(sessionStreakFloor(12, '2026-11-24', '2026-11-26', '2026-11-26', 20, bridged), 13);
 
-// 5. Backfilled older sessions & initial 0 -> 1 transitions.
+// 5. Backfilled older sessions & initial 0 -> 1 transitions (including when today=sessionDate < lastReadDate).
 assert.equal(sessionStreakFloor(12, '2026-11-26', '2026-11-24', '2026-11-26', 30), 12);
+assert.equal(sessionStreakFloor(12, '2026-12-06', '2026-12-03', '2026-12-03', 25), 12);
+assert.equal(sessionStreakFloor(12, '2026-12-06', '2026-12-05', '2026-12-05', 20), 12);
+assert.equal(sessionStreakFloor(0, '2026-12-06', '2026-12-03', '2026-12-03', 25), 0);
 assert.equal(sessionStreakFloor(0, '', '2026-11-26', '2026-11-26', 10), 0);
 assert.equal(sessionStreakFloor(0, '', '2026-11-26', '2026-11-26', 20), 1);
 

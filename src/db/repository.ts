@@ -487,14 +487,16 @@ export async function upsertUserProfile(
               forceExact: Boolean(options.isAdmin && payload.forceExactStats),
             })
           : hasValidDeltaDate
-            ? sessionStreakFloor(
-                effectivePreviousStreak,
-                effectivePreviousDate,
-                deltaDateKey,
-                deltaDateKey,
-                mergedDaily[deltaDateKey] || 0,
-                bridgedSetForProfile
-              )
+            ? existingLastRead && deltaDateKey < existingLastRead
+              ? existing?.readingStreak ?? 0
+              : sessionStreakFloor(
+                  effectivePreviousStreak,
+                  effectivePreviousDate,
+                  deltaDateKey,
+                  deltaDateKey,
+                  mergedDaily[deltaDateKey] || 0,
+                  bridgedSetForProfile
+                )
             : existing?.readingStreak ?? 0;
 
       const nextLongestStreak =
@@ -789,7 +791,7 @@ export async function saveReadingCheckpoint(payload: Record<string, unknown>): P
   // a lost response uses the same ID and cannot increment the profile twice.
   await upsertUserProfile(uid, {
     creditSessionId: id, sessionTotalMinutes: minutes, sessionTotalPages: pages,
-    deltaDateKey: date, lastReadDate: date,
+    deltaDateKey: date,
     name: payload.userName, email: payload.userEmail,
     cccdNumber: payload.cccdNumber, className: payload.studentClass,
     bookId: payload.bookId, bookTitle: payload.bookTitle, author: payload.author,

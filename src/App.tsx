@@ -5249,13 +5249,24 @@ function AppContent() {
               Number(prevStatsSnapshot?.readingHistoryByDate?.[todayIso]?.minutes) || 0,
               Number(prevStatsSnapshot?.dailyHistory?.[todayIso]) || 0
             );
-      const projectedTodayMinutes = Math.max(
-        prevSnapshotMinutesToday + localDeltaMinutes,
+      const prevSnapshotMinutesForDate =
+        readingDate === todayIso
+          ? prevSnapshotMinutesToday
+          : Math.max(
+              Number(prevStatsSnapshot?.readingHistoryByDate?.[readingDate]?.minutes) || 0,
+              Number(prevStatsSnapshot?.dailyHistory?.[readingDate]) || 0
+            );
+      const projectedTargetDateMinutes = Math.max(
+        prevSnapshotMinutesForDate + localDeltaMinutes,
         sessionTotalMinutes
       );
+      const projectedTodayMinutes =
+        readingDate === todayIso
+          ? projectedTargetDateMinutes
+          : prevSnapshotMinutesToday;
       const estimatedDailyHistory: Record<string, number> = {
         ...(prevStatsSnapshot?.dailyHistory || {}),
-        [todayIso]: projectedTodayMinutes,
+        [readingDate]: projectedTargetDateMinutes,
       };
       const estimatedQualifiedDates = Array.from(
         new Set([
@@ -5271,9 +5282,9 @@ function AppContent() {
       const estimatedFloorStreak = sessionStreakFloor(
         Number(prevStatsSnapshot?.currentStreak) || 0,
         prevSnapshotLastDate,
+        readingDate,
         todayIso,
-        todayIso,
-        projectedTodayMinutes,
+        projectedTargetDateMinutes,
         new Set(prevStatsSnapshot?.bridgedOutageDates || [])
       );
       const estimatedComputedStreak = calculateStreak({
@@ -5295,10 +5306,10 @@ function AppContent() {
         Number(prevStatsSnapshot?.longestStreak) || 0
       );
       const projectedLastReadDate =
-        projectedTodayMinutes >= MIN_STREAK_MINUTES_PER_DAY
-          ? prevSnapshotLastDate > todayIso
+        projectedTargetDateMinutes >= minStreakMinutesForDate(readingDate)
+          ? prevSnapshotLastDate > readingDate
             ? prevSnapshotLastDate
-            : todayIso
+            : readingDate
           : prevSnapshotLastDate;
 
       // Lưu bản sao cục bộ trước để hiển thị ngay lập tức
@@ -5539,7 +5550,7 @@ function AppContent() {
             cccdNumber: resolvedCccd || "",
             className: resolvedClass || "",
             school: resolvedSchool || "",
-            ...(projectedLastReadDate ? { lastReadDate: readingDate === todayIso ? projectedLastReadDate : readingDate } : {}),
+            ...(projectedLastReadDate ? { lastReadDate: projectedLastReadDate } : {}),
             streak: estimatedNextStreak,
             currentStreak: estimatedNextStreak,
             readingStreak: estimatedNextStreak,
