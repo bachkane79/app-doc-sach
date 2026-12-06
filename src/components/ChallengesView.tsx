@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import { MyReadingCornerStats } from "./MyReadingCornerStats";
+import { MIN_STREAK_MINUTES_PER_DAY } from "../utils/activeReadingTime";
 import { StudentExperimentPortal } from "./StudentExperimentPortal";
 import { LoginCard } from "./LoginModal";
 import { useAuth, ADMIN_EMAIL } from "../contexts/AuthContext";
@@ -183,7 +184,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
         dateStr,
         dayNumber,
         minutes: mins,
-        isRead: mins >= 10,
+        isRead: mins >= MIN_STREAK_MINUTES_PER_DAY,
         isToday,
       };
     });
@@ -329,7 +330,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
             {stats.totalMinutesToday} phút
           </div>
           <p className="text-[11px] text-[#2D6A4F] font-semibold">
-            Mục tiêu: Đọc tối thiểu 10–20 phút/ngày
+            Mục tiêu: Đọc tối thiểu 20 phút/ngày để giữ chuỗi
           </p>
         </div>
 

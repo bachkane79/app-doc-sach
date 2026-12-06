@@ -3,6 +3,17 @@ import { Book, JournalEntry, ReadingJournalDoc, ReadingJournalMood } from "../ty
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
 import { getVietnamDateKey } from "../utils/readingAnalytics";
 import {
+  activeSegmentMs,
+  completedReadingMinutes,
+  READING_IDLE_TIMEOUT_MS,
+  MAX_READING_SECONDS,
+} from "../utils/activeReadingTime";
+import {
+  acquireGlobalReadingTimerLock,
+  releaseGlobalReadingTimerLock,
+  isGlobalReadingTimerOwner,
+} from "../utils/readingTimerStorage";
+import {
   READING_JOURNAL_MOODS,
   getMoodConfig,
   subscribeToStudentReadingJournals,
@@ -91,6 +102,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
     const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
     const [completedCycles, setCompletedCycles] = useState<ReadingCycle[]>([]);
     const currentResumeTimestampRef = useRef<number | null>(null);
+    const lastTickAtRef = useRef<number | null>(null);
+    const lastInteractionAtRef = useRef<number>(Date.now());
     const accumulatedMsRef = useRef<number>(0);
     const elapsedSecondsRef = useRef<number>(0);
     const isManuallyPausedRef = useRef<boolean>(false);
@@ -98,19 +111,33 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
     const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
     const computeMinutesFromSeconds = (sec: number): number => {
-      if (sec >= 60) return Math.max(1, Math.round(sec / 60));
-      if (sec >= 10) return 1;
-      return 0;
+      return completedReadingMinutes(sec);
     };
 
-    const computeExactElapsedMs = (): number => {
+    const computeExactElapsedMs = (now: number = Date.now()): number => {
       const activeDelta =
         currentResumeTimestampRef.current !== null &&
         (typeof document === "undefined" || document.visibilityState === "visible")
-          ? Math.max(0, Date.now() - currentResumeTimestampRef.current)
+          ? activeSegmentMs(
+              currentResumeTimestampRef.current,
+              now,
+              lastTickAtRef.current,
+              lastInteractionAtRef.current
+            )
           : 0;
-      return Math.max(0, accumulatedMsRef.current + activeDelta);
+      return Math.min(MAX_READING_SECONDS * 1000, Math.max(0, accumulatedMsRef.current + activeDelta));
     };
+
+    useEffect(() => {
+      const markInteraction = () => {
+        lastInteractionAtRef.current = Date.now();
+      };
+      const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart", "wheel", "pointerdown"];
+      events.forEach((ev) => window.addEventListener(ev, markInteraction, { passive: true }));
+      return () => {
+        events.forEach((ev) => window.removeEventListener(ev, markInteraction));
+      };
+    }, []);
 
     useEffect(() => {
       if (resetSignal > 0) {
@@ -118,8 +145,11 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
           clearInterval(timerIntervalRef.current);
           timerIntervalRef.current = null;
         }
+        releaseGlobalReadingTimerLock("journal-stopwatch");
         setCompletedCycles([]);
         currentResumeTimestampRef.current = null;
+        lastTickAtRef.current = null;
+        lastInteractionAtRef.current = Date.now();
         accumulatedMsRef.current = 0;
         elapsedSecondsRef.current = 0;
         isManuallyPausedRef.current = false;
@@ -131,36 +161,44 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
       }
     }, [resetSignal, onChangeReadingMinutes]);
 
-    // Tự động tạm dừng khi chuyển tab / thu nhỏ app và chạy tiếp khi quay lại
+    // Tự động tạm dừng khi chuyển tab / thu nhỏ app (không tự chạy lại khi quay lại; học sinh bấm Tiếp tục)
     useEffect(() => {
       const handleVisibilityChange = () => {
         if (document.visibilityState === "hidden") {
           if (currentResumeTimestampRef.current !== null) {
             const now = Date.now();
             const startAt = currentResumeTimestampRef.current;
-            accumulatedMsRef.current += Math.max(0, now - startAt);
+            const gained = activeSegmentMs(
+              startAt,
+              now,
+              lastTickAtRef.current,
+              lastInteractionAtRef.current
+            );
+            accumulatedMsRef.current = Math.min(
+              MAX_READING_SECONDS * 1000,
+              accumulatedMsRef.current + gained
+            );
             currentResumeTimestampRef.current = null;
+            lastTickAtRef.current = null;
             setCompletedCycles((prev) => [...prev, { resumeAt: startAt, pauseAt: now }]);
-            const nextSec = Math.floor(accumulatedMsRef.current / 1000);
+            const nextSec = Math.min(
+              MAX_READING_SECONDS,
+              Math.floor(accumulatedMsRef.current / 1000)
+            );
             elapsedSecondsRef.current = nextSec;
             setElapsedSeconds(nextSec);
             if (!isManuallyPausedRef.current) {
               isAutoPausedByVisibilityRef.current = true;
             }
             setIsPaused(true);
-          }
-        } else if (document.visibilityState === "visible") {
-          if (isReading && isAutoPausedByVisibilityRef.current && !isManuallyPausedRef.current) {
-            currentResumeTimestampRef.current = Date.now();
-            isAutoPausedByVisibilityRef.current = false;
-            setIsPaused(false);
+            onChangeReadingMinutes(String(computeMinutesFromSeconds(nextSec)));
           }
         }
       };
 
       document.addEventListener("visibilitychange", handleVisibilityChange);
       return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-    }, [isReading]);
+    }, [isReading, onChangeReadingMinutes]);
 
     useEffect(() => {
       if (timerIntervalRef.current) {
@@ -169,17 +207,69 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
       }
 
       if (isReading && !isPaused) {
+        const startNow = Date.now();
         if (currentResumeTimestampRef.current === null) {
-          currentResumeTimestampRef.current = Date.now();
+          currentResumeTimestampRef.current = startNow;
         }
+        lastTickAtRef.current = startNow;
+        lastInteractionAtRef.current = startNow;
+        acquireGlobalReadingTimerLock("journal-stopwatch");
         timerIntervalRef.current = setInterval(() => {
-          const totalMs = computeExactElapsedMs();
-          const nextSec = Math.floor(totalMs / 1000);
+          if (!isGlobalReadingTimerOwner("journal-stopwatch")) return;
+          const now = Date.now();
+
+          if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+            return;
+          }
+
+          if (
+            now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS ||
+            (lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000)
+          ) {
+            if (currentResumeTimestampRef.current !== null) {
+              const startAt = currentResumeTimestampRef.current;
+              const gained = activeSegmentMs(
+                startAt,
+                now,
+                lastTickAtRef.current,
+                lastInteractionAtRef.current
+              );
+              accumulatedMsRef.current = Math.min(
+                MAX_READING_SECONDS * 1000,
+                accumulatedMsRef.current + gained
+              );
+              setCompletedCycles((prev) => [...prev, { resumeAt: startAt, pauseAt: now }]);
+              currentResumeTimestampRef.current = null;
+            }
+            lastTickAtRef.current = null;
+            const pausedSec = Math.min(
+              MAX_READING_SECONDS,
+              Math.floor(accumulatedMsRef.current / 1000)
+            );
+            elapsedSecondsRef.current = pausedSec;
+            setElapsedSeconds(pausedSec);
+            onChangeReadingMinutes(String(computeMinutesFromSeconds(pausedSec)));
+            isAutoPausedByVisibilityRef.current = true;
+            setIsPaused(true);
+            return;
+          }
+
+          const totalMs = computeExactElapsedMs(now);
+          const nextSec = Math.min(MAX_READING_SECONDS, Math.floor(totalMs / 1000));
+          lastTickAtRef.current = now;
           if (nextSec !== elapsedSecondsRef.current) {
             elapsedSecondsRef.current = nextSec;
             setElapsedSeconds(nextSec);
             const autoMins = computeMinutesFromSeconds(nextSec);
             onChangeReadingMinutes(String(autoMins));
+          }
+
+          if (nextSec >= MAX_READING_SECONDS) {
+            accumulatedMsRef.current = MAX_READING_SECONDS * 1000;
+            currentResumeTimestampRef.current = null;
+            lastTickAtRef.current = null;
+            isManuallyPausedRef.current = true;
+            setIsPaused(true);
           }
         }, 250);
       }
@@ -189,11 +279,15 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
           clearInterval(timerIntervalRef.current);
           timerIntervalRef.current = null;
         }
+        releaseGlobalReadingTimerLock("journal-stopwatch");
       };
     }, [isReading, isPaused, onChangeReadingMinutes]);
 
     const handleStartTimer = () => {
-      currentResumeTimestampRef.current = Date.now();
+      const now = Date.now();
+      currentResumeTimestampRef.current = now;
+      lastTickAtRef.current = now;
+      lastInteractionAtRef.current = now;
       isManuallyPausedRef.current = false;
       isAutoPausedByVisibilityRef.current = false;
       setIsReading(true);
@@ -205,14 +299,27 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
         if (currentResumeTimestampRef.current !== null) {
           const now = Date.now();
           const startAt = currentResumeTimestampRef.current;
-          accumulatedMsRef.current += Math.max(0, now - startAt);
+          const gained = activeSegmentMs(
+            startAt,
+            now,
+            lastTickAtRef.current,
+            lastInteractionAtRef.current
+          );
+          accumulatedMsRef.current = Math.min(
+            MAX_READING_SECONDS * 1000,
+            accumulatedMsRef.current + gained
+          );
           setCompletedCycles((prev) => [
             ...prev,
             { resumeAt: startAt, pauseAt: now },
           ]);
           currentResumeTimestampRef.current = null;
         }
-        const exactSec = Math.floor(accumulatedMsRef.current / 1000);
+        lastTickAtRef.current = null;
+        const exactSec = Math.min(
+          MAX_READING_SECONDS,
+          Math.floor(accumulatedMsRef.current / 1000)
+        );
         elapsedSecondsRef.current = exactSec;
         setElapsedSeconds(exactSec);
         isManuallyPausedRef.current = true;
@@ -225,7 +332,10 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
 
     const handleResumeTimer = () => {
       if (isReading && isPaused) {
-        currentResumeTimestampRef.current = Date.now();
+        const now = Date.now();
+        currentResumeTimestampRef.current = now;
+        lastTickAtRef.current = now;
+        lastInteractionAtRef.current = now;
         isManuallyPausedRef.current = false;
         isAutoPausedByVisibilityRef.current = false;
         setIsPaused(false);
@@ -237,17 +347,31 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
         clearInterval(timerIntervalRef.current);
         timerIntervalRef.current = null;
       }
+      releaseGlobalReadingTimerLock("journal-stopwatch");
       if (isReading && !isPaused && currentResumeTimestampRef.current !== null) {
         const now = Date.now();
         const startAt = currentResumeTimestampRef.current;
-        accumulatedMsRef.current += Math.max(0, now - startAt);
+        const gained = activeSegmentMs(
+          startAt,
+          now,
+          lastTickAtRef.current,
+          lastInteractionAtRef.current
+        );
+        accumulatedMsRef.current = Math.min(
+          MAX_READING_SECONDS * 1000,
+          accumulatedMsRef.current + gained
+        );
         setCompletedCycles((prev) => [
           ...prev,
           { resumeAt: startAt, pauseAt: now },
         ]);
       }
       currentResumeTimestampRef.current = null;
-      const finalSec = Math.floor(accumulatedMsRef.current / 1000);
+      lastTickAtRef.current = null;
+      const finalSec = Math.min(
+        MAX_READING_SECONDS,
+        Math.floor(accumulatedMsRef.current / 1000)
+      );
       elapsedSecondsRef.current = finalSec;
       setElapsedSeconds(finalSec);
       isManuallyPausedRef.current = false;
@@ -264,8 +388,11 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
         clearInterval(timerIntervalRef.current);
         timerIntervalRef.current = null;
       }
+      releaseGlobalReadingTimerLock("journal-stopwatch");
       setCompletedCycles([]);
       currentResumeTimestampRef.current = null;
+      lastTickAtRef.current = null;
+      lastInteractionAtRef.current = Date.now();
       accumulatedMsRef.current = 0;
       elapsedSecondsRef.current = 0;
       isManuallyPausedRef.current = false;

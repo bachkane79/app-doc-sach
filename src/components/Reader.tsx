@@ -105,6 +105,7 @@ import {
   FIRESTORE_SYNC_STATUS_EVENT,
   FirestoreSyncStatusDetail,
   getLastFirestoreSyncStatus,
+  getVietnamDateKey,
   ReadingSessionSaveResult,
 } from "../utils/readingAnalytics";
 
@@ -384,6 +385,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     const READER_AFK_TIMEOUT_MS = 180 * 1000; // 3 phút (180 giây) không tương tác -> Tự động tạm dừng
 
     const sessionIdRef = useRef<string>(initialSessionId);
+    const sessionDateKeyRef = useRef<string>(getVietnamDateKey());
     const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const isIntervalTickingRef = useRef<boolean>(false);
     const lastTickAtRef = useRef<number | null>(Date.now());
@@ -579,6 +581,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         isSameBook && restored.sessionId && restoredMs > 0
           ? restored.sessionId
           : generateReadingSessionId(user?.uid);
+      sessionDateKeyRef.current = getVietnamDateKey(new Date(now));
       accumulatedMsRef.current = restoredMs;
       activeStartTimeRef.current = null;
       lastTickAtRef.current = null;
@@ -821,6 +824,37 @@ export const Reader: React.FC<ReaderProps> = React.memo(
                 "Đã tạm dừng bộ đếm do không tương tác quá 3 phút (AFK). Bấm 'Tiếp tục' để đọc tiếp."
               );
               window.setTimeout(() => setSessionSaveToast(null), 6000);
+              return;
+            }
+
+            const currentDateKey = getVietnamDateKey(new Date(now));
+            if (currentDateKey !== sessionDateKeyRef.current) {
+              if (Math.floor(elapsedSecondsRef.current / 60) > creditedMinutesRef.current) {
+                syncCompletedMinutesToFirestore(elapsedSecondsRef.current, true);
+              }
+              sessionDateKeyRef.current = currentDateKey;
+              sessionIdRef.current = generateReadingSessionId(user?.uid);
+              accumulatedMsRef.current = 0;
+              creditedMinutesRef.current = 0;
+              activeStartTimeRef.current = now;
+              elapsedSecondsRef.current = 0;
+              setElapsedSeconds(0);
+              saveReadingTimerState(
+                {
+                  sessionId: sessionIdRef.current,
+                  isReading: true,
+                  isPaused: false,
+                  elapsedSeconds: 0,
+                  accumulatedMs: 0,
+                  lastTickAt: now,
+                  sessionPages: sessionPagesRef.current,
+                  bookId: bookRef.current.id,
+                  bookTitle: bookRef.current.title,
+                  bookAuthor: bookRef.current.author,
+                },
+                false
+              );
+              lastTickAtRef.current = now;
               return;
             }
 
