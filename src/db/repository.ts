@@ -1,4 +1,9 @@
-import { completedReadingMinutes } from "../utils/activeReadingTime.ts";
+import {
+  completedReadingMinutes,
+  MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
+} from "../utils/activeReadingTime.ts";
+import { isStreakUnbrokenAsOf, sessionStreakFloor } from "../utils/sessionStreak.ts";
 import { resolveProfileStreak, sessionCreditDelta } from "./statsMerge.ts";
 import { eq, or, desc, sql } from "drizzle-orm";
 import { db } from "./index.ts";
@@ -427,6 +432,15 @@ export async function upsertUserProfile(
         ? incomingTotalPages
         : Math.max(prevTotalPages + deltaPages, incomingTotalPages);
 
+      const existingBridged = sanitizeDateList(existing?.bridgedOutageDates);
+      const incomingBridged = sanitizeDateList(
+        payload.bridgedOutageDates ?? incomingStats.bridgedOutageDates
+      );
+      const nextBridged =
+        options.isAdmin && payload.bridgedOutageDates !== undefined
+          ? incomingBridged
+          : Array.from(new Set([...existingBridged, ...incomingBridged])).sort();
+
       const incomingStreak = cleanInt(
         payload.readingStreak ??
           payload.currentStreak ??
@@ -450,63 +464,64 @@ export async function upsertUserProfile(
         payload.readingStreak, payload.currentStreak, payload.streak,
         incomingStats.readingStreak, incomingStats.currentStreak, incomingStats.streak,
       ].some((value) => value !== undefined && value !== null);
-      const storedStreak = resolveProfileStreak({
-        previous: existing?.readingStreak ?? 0,
-        previousDate: existing?.lastReadDate || "",
-        incoming: incomingStreak,
-        incomingDate: incomingLastRead,
-        hasIncoming: hasIncomingStreak,
-        forceExact: Boolean(options.isAdmin && payload.forceExactStats),
-      });
+      const existingLastRead = existing?.lastReadDate || "";
+      const hasValidDeltaDate = /^\d{4}-\d{2}-\d{2}$/.test(deltaDateKey);
+      const bridgedSetForProfile = new Set(nextBridged);
+      const isExistingStreakUnbroken =
+        !hasValidDeltaDate ||
+        !existingLastRead ||
+        isStreakUnbrokenAsOf(existingLastRead, deltaDateKey, bridgedSetForProfile);
+      const effectivePreviousStreak = isExistingStreakUnbroken
+        ? existing?.readingStreak ?? 0
+        : 0;
+      const effectivePreviousDate = isExistingStreakUnbroken ? existingLastRead : "";
 
-      let nextReadingStreak = storedStreak;
-      if (credit && deltaMinutes > 0 && !hasIncomingStreak) {
-        const latest = Object.keys(mergedDaily).sort().pop() || deltaDateKey;
-        const day = new Date(latest + "T00:00:00Z");
-        let consecutive = 0;
-        while (Number.isFinite(day.getTime()) && mergedDaily[day.toISOString().slice(0, 10)] > 0) {
-          consecutive++;
-          day.setUTCDate(day.getUTCDate() - 1);
-        }
-        const previousDate = existing?.lastReadDate || "";
-        const yesterday = new Date(latest + "T00:00:00Z");
-        yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-        if (latest > previousDate && deltaDateKey === latest) {
-          const continuing = Number.isFinite(yesterday.getTime()) &&
-            previousDate === yesterday.toISOString().slice(0, 10);
-          nextReadingStreak = Math.max(consecutive, continuing ? storedStreak + 1 : 1);
-        } else {
-          nextReadingStreak = Math.max(consecutive, storedStreak);
-        }
-      }
+      const nextReadingStreak =
+        hasIncomingStreak || (options.isAdmin && payload.forceExactStats)
+          ? resolveProfileStreak({
+              previous: effectivePreviousStreak,
+              previousDate: effectivePreviousDate,
+              incoming: incomingStreak,
+              incomingDate: incomingLastRead,
+              hasIncoming: hasIncomingStreak,
+              forceExact: Boolean(options.isAdmin && payload.forceExactStats),
+            })
+          : hasValidDeltaDate
+            ? sessionStreakFloor(
+                effectivePreviousStreak,
+                effectivePreviousDate,
+                deltaDateKey,
+                deltaDateKey,
+                mergedDaily[deltaDateKey] || 0,
+                bridgedSetForProfile
+              )
+            : existing?.readingStreak ?? 0;
 
       const nextLongestStreak =
         options.isAdmin && payload.forceExactStats
           ? Math.max(incomingLongest, nextReadingStreak)
           : Math.max(existing?.longestStreak ?? 0, incomingLongest, nextReadingStreak);
 
-
-      const historyDates = Object.keys(mergedDaily).sort();
-      const latestHistoryDate = historyDates[historyDates.length - 1] || "";
+      const qualifiedHistoryDates = Object.keys(mergedDaily)
+        .filter((d) => (Number(mergedDaily[d]) || 0) >= minStreakMinutesForDate(d))
+        .sort();
+      const latestQualifiedHistoryDate =
+        qualifiedHistoryDates[qualifiedHistoryDates.length - 1] || "";
+      const qualifiedDateForDelta =
+        /^\d{4}-\d{2}-\d{2}$/.test(deltaDateKey) &&
+        (mergedDaily[deltaDateKey] || 0) >= minStreakMinutesForDate(deltaDateKey)
+          ? deltaDateKey
+          : "";
       const candidateDates = [
         existing?.lastReadDate || "",
-        incomingLastRead,
-        latestHistoryDate,
-        deltaMinutes > 0 ? deltaDateKey : "",
+        hasIncomingStreak || options.isAdmin ? incomingLastRead : "",
+        latestQualifiedHistoryDate,
+        qualifiedDateForDelta,
       ].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
       const nextLastReadDate =
         options.isAdmin && payload.forceExactStats
-          ? incomingLastRead || latestHistoryDate
+          ? incomingLastRead || latestQualifiedHistoryDate
           : candidateDates.sort().pop() || "";
-
-      const existingBridged = sanitizeDateList(existing?.bridgedOutageDates);
-      const incomingBridged = sanitizeDateList(
-        payload.bridgedOutageDates ?? incomingStats.bridgedOutageDates
-      );
-      const nextBridged =
-        options.isAdmin && payload.bridgedOutageDates !== undefined
-          ? incomingBridged
-          : Array.from(new Set([...existingBridged, ...incomingBridged])).sort();
 
       // manualStreakBase: only Admin can explicitly overwrite/clear; students preserve existing lock
       let nextManualStreakBase = existing?.manualStreakBase ?? null;

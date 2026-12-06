@@ -34,6 +34,7 @@ import {
   FIRESTORE_SYNC_STATUS_EVENT,
   FirestoreSyncStatusDetail,
   getLastFirestoreSyncStatus,
+  getVietnamDateKey,
   ReadingSessionSaveResult,
 } from "../utils/readingAnalytics";
 import { safeRemoveItem } from "../utils/safeStorage";
@@ -287,6 +288,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
   const lastObservedTickRef = useRef<number | null>(null);
   const lastInteractionRef = useRef<number>(Date.now());
   const sessionIdRef = useRef<string>(generateReadingSessionId(effectiveUserId));
+  const sessionDateKeyRef = useRef<string>(getVietnamDateKey());
   const CLOUD_SYNC_BATCH_MINUTES = 1;
   // Lưu chính xác số phút ĐÃ đẩy lên Cloud trong phiên này (bắt đầu từ 0)
   const creditedMinutesRef = useRef<number>(0);
@@ -547,6 +549,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
       isSameBook && restored.sessionId && initialMs > 0
         ? restored.sessionId
         : generateReadingSessionId(effectiveUserId);
+    sessionDateKeyRef.current = getVietnamDateKey(new Date(now));
     accumulatedMsRef.current = initialMs;
     creditedMinutesRef.current = 0;
     startTimeRef.current = null;
@@ -712,6 +715,22 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         }
         if (startTimeRef.current === null) startTimeRef.current = now;
         lastObservedTickRef.current = now;
+
+        const currentDateKey = getVietnamDateKey(new Date(now));
+        if (currentDateKey !== sessionDateKeyRef.current) {
+          if (Math.floor(elapsedSecondsRef.current / 60) > creditedMinutesRef.current) {
+            syncNewlyCompletedMinutesToFirestore(now, true);
+          }
+          sessionDateKeyRef.current = currentDateKey;
+          sessionIdRef.current = generateReadingSessionId(effectiveUserId);
+          accumulatedMsRef.current = 0;
+          creditedMinutesRef.current = 0;
+          startTimeRef.current = now;
+          elapsedSecondsRef.current = 0;
+          setElapsedSeconds(0);
+          return;
+        }
+
         const { exactSec } = syncNewlyCompletedMinutesToFirestore(now);
 
         // Giới hạn trần tối đa mỗi lượt đọc sách link ngoài là 60 phút (3600 giây) để tránh treo máy qua đêm
@@ -736,6 +755,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         clearInterval(timerIntervalRef.current);
         timerIntervalRef.current = null;
       }
+      releaseGlobalReadingTimerLock("external-web-reader");
       isIntervalTickingRef.current = false;
     };
   }, [

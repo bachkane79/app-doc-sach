@@ -34,6 +34,7 @@ import {
 import { adminRouter } from "./server/admin/adminApi";
 import { publicRouter } from "./server/admin/publicApi";
 import { sqlDbRouter } from "./server/db/sqlRoutes.ts";
+import { formatVietnamDateTimeLabel, getVietnamDateKey } from "./src/utils/vietnamTime.ts";
 import { authenticateToken } from "./server/admin/adminAuth";
 import {
   registerAuthRoutes,
@@ -3805,8 +3806,7 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
       r.id === deterministicId ||
       (id && r.id === id)
   );
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const nowMs = Date.now();
 
   if (existingIdx >= 0) {
@@ -3853,15 +3853,15 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
       reviewedAt:
         preserveReviewedStatus === "pending"
           ? undefined
-          : incomingReviewedAt || current.reviewedAt,
+          : (isAdmin ? incomingReviewedAt : undefined) || current.reviewedAt,
       reviewedBy:
         preserveReviewedStatus === "pending"
           ? undefined
-          : incomingReviewedBy || current.reviewedBy,
+          : (isAdmin ? incomingReviewedBy : undefined) || current.reviewedBy,
       reviewNote:
         preserveReviewedStatus === "pending"
           ? undefined
-          : incomingReviewNote || current.reviewNote,
+          : (isAdmin ? incomingReviewNote : undefined) || current.reviewNote,
       updatedAtMs: isBackgroundSync
         ? Math.max(Number(incomingUpdatedAtMs) || 0, Number(current.updatedAtMs) || 0, nowMs)
         : nowMs,
@@ -3872,6 +3872,10 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
     return res.json({ status: "success", registration: updatedRecord, registrations: isAdmin ? list : [] });
   }
 
+  const newStatus =
+    isAdmin && (incomingStatus === "approved" || incomingStatus === "rejected")
+      ? incomingStatus
+      : "pending";
   const newRecord = {
     id: deterministicId,
     studentName: String(studentName).trim(),
@@ -3882,14 +3886,11 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
     uid: isAdmin && uid ? String(uid) : principal?.uid,
     readingGoalMinutes: Number(readingGoalMinutes) || 25,
     commitmentAccepted: Boolean(commitmentAccepted ?? true),
-    status:
-      incomingStatus === "approved" || incomingStatus === "rejected"
-        ? incomingStatus
-        : "pending",
+    status: newStatus,
     submittedAt: incomingSubmittedAt || nowFormatted,
-    reviewedAt: incomingReviewedAt,
-    reviewedBy: incomingReviewedBy,
-    reviewNote: incomingReviewNote,
+    reviewedAt: isAdmin ? incomingReviewedAt : undefined,
+    reviewedBy: isAdmin ? incomingReviewedBy : undefined,
+    reviewNote: isAdmin ? incomingReviewNote : undefined,
     updatedAtMs: Number(incomingUpdatedAtMs) || nowMs,
   };
 
@@ -3930,8 +3931,7 @@ app.post("/api/khkt/review", requireKhktOwnerAdmin, asyncRoute(async (req: Reque
     (r) => r.id === id || (cleanCccd && r.cccdNumber === cleanCccd)
   );
 
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const nowMs = Date.now();
   const finalNote =
     reviewNote ||
@@ -4000,8 +4000,7 @@ app.post("/api/khkt/community/posts", asyncRoute(async (req: Request, res: Respo
     return res.status(400).json({ error: "Thiếu tiêu đề hoặc nội dung bài viết." });
   }
   const store = (await loadCommunityStore());
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const newPost = {
     ...post,
     id: post.id || `post-${Date.now()}`,
@@ -4050,8 +4049,7 @@ app.post("/api/khkt/community/posts/:postId/comments", asyncRoute(async (req: Re
     return res.status(400).json({ error: "Nội dung bình luận trống." });
   }
   const store = (await loadCommunityStore());
-  const nowFormatted =
-    new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+  const nowFormatted = formatVietnamDateTimeLabel();
   const newComment = {
     ...comment,
     id: comment.id || `cmt-${Date.now()}`,
@@ -4320,9 +4318,22 @@ app.post("/api/khkt/paper-sessions", requireKhktOwnerAdmin, asyncRoute(async (re
   return res.json({ status: "success", session: payload, sessions: updated });
 }));
 
-app.delete("/api/khkt/paper-sessions/:id", requireKhktOwnerAdmin, asyncRoute(async (req: Request, res: Response) => {
+app.delete("/api/khkt/paper-sessions/:id", asyncRoute(async (req: Request, res: Response) => {
+  const authUser = await authenticateToken(req);
+  if (!authUser) {
+    return res.status(401).json({ error: "Yêu cầu đăng nhập để xóa phiên đọc sách giấy." });
+  }
   const { id } = req.params;
   const list = (await loadPaperSessionsStore());
+  const target = list.find((s: any) => s && s.id === id);
+  if (
+    target &&
+    !authUser.isAdmin &&
+    target.uid !== authUser.uid &&
+    (!authUser.email || String(target.studentEmail || "").toLowerCase() !== authUser.email.toLowerCase())
+  ) {
+    return res.status(403).json({ error: "Bạn không có quyền xóa phiên đọc sách giấy của người khác." });
+  }
   const updated = list.filter((s: any) => s && s.id !== id);
   (await savePaperSessionsStore(updated));
   return res.json({ status: "success", sessions: updated });

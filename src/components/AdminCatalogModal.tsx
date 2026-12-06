@@ -16,6 +16,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { UnifiedCatalogItem } from "../types";
+import { getStoredAuthHeader } from "../services/sqlApiClient";
 
 interface AdminCatalogModalProps {
   isOpen: boolean;
@@ -98,7 +99,7 @@ export const AdminCatalogModal: React.FC<AdminCatalogModalProps> = ({
 
       const res = await fetch("/api/catalog/import-json", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getStoredAuthHeader() },
         body: JSON.stringify({ items }),
       });
       const data = await res.json();
@@ -127,7 +128,7 @@ export const AdminCatalogModal: React.FC<AdminCatalogModalProps> = ({
       setIsLoading(true);
       const res = await fetch("/api/catalog/import-csv", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getStoredAuthHeader() },
         body: JSON.stringify({ csvText: csvInput }),
       });
       const data = await res.json();
@@ -167,7 +168,7 @@ export const AdminCatalogModal: React.FC<AdminCatalogModalProps> = ({
     try {
       const res = await fetch("/api/catalog/works", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getStoredAuthHeader() },
         body: JSON.stringify({
           title: manualTitle.trim(),
           authors: authors.length > 0 ? authors : ["Chưa rõ tác giả"],
@@ -216,7 +217,7 @@ export const AdminCatalogModal: React.FC<AdminCatalogModalProps> = ({
     try {
       const res = await fetch("/api/catalog/upload-content", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getStoredAuthHeader() },
         body: JSON.stringify({
           title: contentTitle.trim(),
           author: contentAuthor.trim() || "Chưa rõ tác giả",
@@ -248,7 +249,10 @@ export const AdminCatalogModal: React.FC<AdminCatalogModalProps> = ({
   const handleDeleteItem = async (id: string, title: string) => {
     if (!confirm(`Bạn có chắc muốn xóa tác phẩm "${title}" khỏi danh mục nạp?`)) return;
     try {
-      const res = await fetch(`/api/catalog/works/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/catalog/works/${id}`, {
+        method: "DELETE",
+        headers: getStoredAuthHeader(),
+      });
       if (res.ok) {
         notify(`Đã xóa "${title}".`, "success");
         loadCatalogList();

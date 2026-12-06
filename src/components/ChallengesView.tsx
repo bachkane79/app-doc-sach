@@ -23,9 +23,14 @@ import {
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import { MyReadingCornerStats } from "./MyReadingCornerStats";
+import {
+  MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
+} from "../utils/activeReadingTime";
 import { StudentExperimentPortal } from "./StudentExperimentPortal";
 import { LoginCard } from "./LoginModal";
 import { useAuth, ADMIN_EMAIL } from "../contexts/AuthContext";
+import { getVietnamDateOffsetKey, getVietnamWeekDays } from "../utils/vietnamTime";
 
 interface ChallengesViewProps {
   challenges: ReadingChallenge[];
@@ -113,11 +118,14 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
       if (unitLower.includes("ngày")) {
         derivedCurrent = Math.max(derivedCurrent, Number(stats.currentStreak) || 0);
       } else if (unitLower.includes("phút")) {
-        derivedCurrent = Math.max(
-          derivedCurrent,
-          Number(stats.totalMinutesToday) || 0,
-          Number(stats.totalMinutesWeek) || 0
-        );
+        derivedCurrent =
+          c.id === "c-1"
+            ? Math.max(0, Number(stats.totalMinutesToday) || 0)
+            : Math.max(
+                derivedCurrent,
+                Number(stats.totalMinutesToday) || 0,
+                Number(stats.totalMinutesWeek) || 0
+              );
       } else if (unitLower.includes("trang")) {
         derivedCurrent = Math.max(derivedCurrent, Number(stats.totalPagesRead) || 0);
       } else if (unitLower.includes("cuốn") || unitLower.includes("sách")) {
@@ -169,47 +177,45 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
   const completedCount = completedIds.length;
   const challengeProgress = Math.round((completedCount / (resolvedChallenges.length || 1)) * 100);
 
-  // Lịch đọc theo ngày (28 ngày gần nhất từ stats.readingHistoryByDate)
+  // Lịch đọc theo ngày (28 ngày gần nhất theo múi giờ Việt Nam từ stats.readingHistoryByDate & stats.dailyHistory)
   const calendarDays = useMemo(() => {
-    const now = new Date();
     const todayMins = Math.max(0, Number(stats.totalMinutesToday) || 0);
     return Array.from({ length: 28 }, (_, idx) => {
-      const d = new Date(now);
-      d.setDate(now.getDate() - (27 - idx));
-      const dateStr = d.toLocaleDateString("en-CA");
-      const historyMins = Math.max(0, Number(stats.readingHistoryByDate?.[dateStr]?.minutes) || 0);
+      const dateStr = getVietnamDateOffsetKey(27 - idx);
+      const dayNumber = Number(dateStr.split("-")[2]);
+      const historyMins = Math.max(
+        0,
+        Number(stats.readingHistoryByDate?.[dateStr]?.minutes) || 0,
+        Number(stats.dailyHistory?.[dateStr]) || 0
+      );
       const isToday = idx === 27;
       const mins = isToday ? Math.max(historyMins, todayMins) : historyMins;
       return {
         dateStr,
-        dayNumber: d.getDate(),
+        dayNumber,
         minutes: mins,
-        isRead: mins >= 10,
+        isRead: mins >= minStreakMinutesForDate(dateStr),
         isToday,
       };
     });
-  }, [stats.totalMinutesToday, stats.readingHistoryByDate]);
+  }, [stats.totalMinutesToday, stats.readingHistoryByDate, stats.dailyHistory]);
 
   const weekData = useMemo(() => {
-    const now = new Date();
-    const todayIdx = (now.getDay() + 6) % 7; // 0 = T2 ... 6 = CN
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - todayIdx);
-    const days = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
     const todayMins = Math.max(0, Number(stats.totalMinutesToday) || 0);
-    return days.map((day, idx) => {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + idx);
-      const dateStr = d.toLocaleDateString("en-CA");
-      const historyMins = Math.max(0, Number(stats.readingHistoryByDate?.[dateStr]?.minutes) || 0);
-      const minutes = idx === todayIdx ? Math.max(historyMins, todayMins) : historyMins;
+    return getVietnamWeekDays().map(({ day, dateStr, isToday }) => {
+      const historyMins = Math.max(
+        0,
+        Number(stats.readingHistoryByDate?.[dateStr]?.minutes) || 0,
+        Number(stats.dailyHistory?.[dateStr]) || 0
+      );
+      const minutes = isToday ? Math.max(historyMins, todayMins) : historyMins;
       return {
         day,
         minutes,
-        isToday: idx === todayIdx,
+        isToday,
       };
     });
-  }, [stats.totalMinutesToday, stats.readingHistoryByDate]);
+  }, [stats.totalMinutesToday, stats.readingHistoryByDate, stats.dailyHistory]);
   const maxMinutes = Math.max(...weekData.map((d) => d.minutes), 30);
 
   return (
@@ -338,7 +344,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
             {stats.totalMinutesToday} phút
           </div>
           <p className="text-[11px] text-[#2D6A4F] font-semibold">
-            Mục tiêu: Đọc tối thiểu 10–20 phút/ngày
+            Mục tiêu: Đọc tối thiểu 20 phút/ngày để giữ chuỗi
           </p>
         </div>
 

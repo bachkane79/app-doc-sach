@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { Book, ReadingStats, StudentExperimentRegistration } from "../types";
+import { getVietnamWeekDays } from "../utils/vietnamTime";
 import {
   BookOpen,
   Upload,
@@ -702,9 +703,30 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
     });
   }, [combinedBooks, searchQuery, selectedCategory, selectedSpecialFilter]);
 
+  const weeklyChartData = useMemo(() => {
+    const todayMins = Math.max(0, stats?.totalMinutesToday ?? readingMinutesToday ?? 0);
+    return getVietnamWeekDays().map(({ day, dateStr, isToday }) => {
+      const historyMins = Math.max(
+        0,
+        Number(stats?.readingHistoryByDate?.[dateStr]?.minutes) || 0,
+        Number(stats?.dailyHistory?.[dateStr]) || 0
+      );
+      const minutes = isToday ? Math.max(historyMins, todayMins) : historyMins;
+      return {
+        day,
+        minutes,
+      };
+    });
+  }, [stats?.totalMinutesToday, stats?.readingHistoryByDate, stats?.dailyHistory, readingMinutesToday]);
+
   // Stats display values: Hiển thị số liệu thực tế của từng tài khoản (mặc định là 0 cho tài khoản mới / tài khoản khách)
-  const rawMinutesWeek = stats?.totalMinutesWeek ?? readingMinutesToday ?? 0;
-  const displayMinutesWeek = Math.max(0, rawMinutesWeek);
+  const weeklyChartSum = weeklyChartData.reduce((sum, item) => sum + item.minutes, 0);
+  const hasAnyDailyMap =
+    Object.keys(stats?.dailyHistory || {}).length > 0 ||
+    Object.keys(stats?.readingHistoryByDate || {}).length > 0;
+  const displayMinutesWeek = hasAnyDailyMap
+    ? weeklyChartSum
+    : Math.max(0, stats?.totalMinutesWeek ?? readingMinutesToday ?? weeklyChartSum);
 
   const rawCompletedBooks =
     stats?.totalBooksFinished ?? books.filter((b) => b.progressPercentage >= 100).length;
@@ -712,26 +734,6 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
 
   const rawDaysRead = stats?.currentStreak ?? readingStreak ?? 0;
   const displayDaysRead = Math.max(0, rawDaysRead);
-
-  const weeklyChartData = useMemo(() => {
-    const now = new Date();
-    const todayIdx = (now.getDay() + 6) % 7; // 0 = T2 ... 6 = CN
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - todayIdx);
-    const days = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
-    const todayMins = Math.max(0, stats?.totalMinutesToday ?? readingMinutesToday ?? 0);
-    return days.map((day, idx) => {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + idx);
-      const dateStr = d.toLocaleDateString("en-CA");
-      const historyMins = Math.max(0, Number(stats?.readingHistoryByDate?.[dateStr]?.minutes) || 0);
-      const minutes = idx === todayIdx ? Math.max(historyMins, todayMins) : historyMins;
-      return {
-        day,
-        minutes,
-      };
-    });
-  }, [stats?.totalMinutesToday, stats?.readingHistoryByDate, readingMinutesToday]);
 
   const handleOpenSuggestedBook = useCallback(
     (book: Book) => {

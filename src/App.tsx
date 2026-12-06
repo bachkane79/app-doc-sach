@@ -1,4 +1,8 @@
-import { sessionStreakFloor } from "./utils/sessionStreak";
+import { preserveUnbrokenStreak, sessionStreakFloor } from "./utils/sessionStreak";
+import {
+  MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
+} from "./utils/activeReadingTime";
 import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from "react";
 import {
   Book,
@@ -62,7 +66,8 @@ import { AuthModal } from "./components/AuthModal";
 import { saveStudentReadingJournal } from "./services/readingJournalService";
 import { Lock, ShieldCheck, LogIn, RefreshCw, AlertCircle, X, Copy, Check } from "lucide-react";
 import { safeSetLocalStorage } from "./firebase";
-import { buildAuthHeaders, sqlApiClient } from "./services/sqlApiClient";
+import { buildAuthHeaders, sqlApiClient, getStoredAuthHeader } from "./services/sqlApiClient";
+import { formatVietnamDateTimeLabel, getVietnamWeekDays } from "./utils/vietnamTime";
 import BookLibrary from "./components/BookLibrary";
 import {
   ExternalWebLinkReader,
@@ -504,9 +509,12 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
   const savedLastDate = (base.lastReadDate || base.lastSessionDate || "").trim();
   const isSameDay = savedLastDate === todayStr;
   const todayHistory = base.readingHistoryByDate?.[todayStr];
+  const todayRecordedMinutes = cleanMinutes(
+    Math.max(Number(todayHistory?.minutes) || 0, Number(base.dailyHistory?.[todayStr]) || 0)
+  );
   const minToday = isSameDay
-    ? cleanMinutes(base.totalMinutesToday)
-    : cleanMinutes(todayHistory?.minutes ?? base.dailyHistory?.[todayStr] ?? 0);
+    ? Math.max(cleanMinutes(base.totalMinutesToday), todayRecordedMinutes)
+    : todayRecordedMinutes;
   const hasAdminOverride = Boolean(
     base.adminOverride &&
       typeof base.adminOverride.totalMinutes === "number" &&
@@ -524,7 +532,10 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
         cleanMinutes(base.totalMinutesRead)
       );
   const pagesToday = isSameDay
-    ? cleanPages(base.totalPagesToday, minToday)
+    ? Math.max(
+        cleanPages(base.totalPagesToday, minToday),
+        cleanPages(todayHistory?.pages ?? 0, minToday)
+      )
     : cleanPages(todayHistory?.pages ?? 0, minToday);
   const pagesRead = hasAdminOverride
     ? Math.max(
@@ -540,18 +551,33 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
 
   const historyDates = Object.keys(base.readingHistoryByDate || {}).filter(
     (k) =>
-      (Number(base.readingHistoryByDate?.[k]?.minutes) || 0) > 0 ||
-      (Number(base.readingHistoryByDate?.[k]?.pages) || 0) > 0
+      (Number(base.readingHistoryByDate?.[k]?.minutes) || 0) >=
+      minStreakMinutesForDate(getVietnamDateKey(k))
   );
   const dailyDates = Object.keys(base.dailyHistory || {}).filter(
-    (k) => (Number(base.dailyHistory?.[k]) || 0) > 0
+    (k) => (Number(base.dailyHistory?.[k]) || 0) >= minStreakMinutesForDate(getVietnamDateKey(k))
   );
   const activeDatesSet = new Set<string>([
     ...historyDates.map((d) => getVietnamDateKey(d)),
     ...dailyDates.map((d) => getVietnamDateKey(d)),
-    ...(Array.isArray(base.activeDates) ? base.activeDates.map((d) => getVietnamDateKey(d)) : []),
+    ...(Array.isArray(base.activeDates)
+      ? base.activeDates
+          .map((d) => getVietnamDateKey(d))
+          .filter((d) => {
+            const minReq = minStreakMinutesForDate(d);
+            const explicitDaily = base.dailyHistory?.[d];
+            const explicitHist = base.readingHistoryByDate?.[d]?.minutes;
+            if (explicitDaily !== undefined && Number(explicitDaily) < minReq) {
+              return false;
+            }
+            if (explicitHist !== undefined && Number(explicitHist) < minReq) {
+              return false;
+            }
+            return true;
+          })
+      : []),
   ]);
-  if (minToday > 0 || pagesToday > 0) {
+  if (minToday >= minStreakMinutesForDate(todayStr)) {
     activeDatesSet.add(todayStr);
   }
 
@@ -567,9 +593,10 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
     dailyHistory: base.dailyHistory,
     bridgedOutageDates: base.bridgedOutageDates,
     todayKey: todayStr,
+    lastReadDate: savedLastDate || null,
     adminOverride: base.adminOverride || null,
     manualStreakBase: normalizedManualBase,
-    fallbackStreak: rawStreak === 0 && (minToday > 0 || pagesToday > 0 || minWeek > 0) ? 1 : rawStreak,
+    fallbackStreak: rawStreak,
   });
   const longestStreak = Math.max(
     healedStreak,
@@ -577,18 +604,30 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
   );
   const normalizedLastReadDate = (
     savedLastDate ||
-    (minToday > 0 || pagesToday > 0 ? todayStr : "")
+    (minToday >= minStreakMinutesForDate(todayStr) ? todayStr : "")
   ).trim();
-  const totalSecondsToday = isSameDay
-    ? Math.max(0, Math.round(Number(base.totalSecondsToday) || 0))
-    : minToday * 60;
+  const totalSecondsToday =
+    isSameDay || minToday > 0
+      ? Math.max(Math.round(Number(base.totalSecondsToday) || 0), minToday * 60)
+      : 0;
+
+  let calendarWeekMinutes = 0;
+  for (const dayItem of getVietnamWeekDays()) {
+    const dayKey = dayItem.dateStr;
+    calendarWeekMinutes += Math.max(
+      Number(base.dailyHistory?.[dayKey]) || 0,
+      Number(base.readingHistoryByDate?.[dayKey]?.minutes) || 0,
+      dayKey === todayStr ? minToday : 0
+    );
+  }
+  const cleanWeekMinutes = Math.min(minWeek, Math.max(minToday, calendarWeekMinutes));
 
   return {
     ...base,
     totalMinutes: minWeek,
     totalMinutesRead: minWeek,
     totalMinutesToday: minToday,
-    totalMinutesWeek: minWeek,
+    totalMinutesWeek: cleanWeekMinutes,
     totalSecondsToday,
     totalPagesToday: pagesToday,
     totalPagesWeek: pagesWeek,
@@ -631,28 +670,76 @@ function applyReadingSessionToStats(
   const nextSecondsToday =
     targetDateStr === todayStr ? prevSecondsToday + rawSeconds : prevSecondsToday;
 
-  // Quy đổi thời gian đọc ngắn và giới hạn an toàn 1..180 phút (tránh nhảy số ảo)
+  // Quy chuẩn: chỉ tính phút đã hoàn thành (>= 60 giây => Math.floor, tối đa 90 phút/phiên)
+  const minStreakThreshold =
+    typeof MIN_STREAK_MINUTES_PER_DAY === "number" ? MIN_STREAK_MINUTES_PER_DAY : 20;
+  const cappedSeconds = Math.min(90 * 60, rawSeconds);
   const computedMinutesFromSeconds =
-    rawSeconds > 0 ? Math.max(1, Math.ceil(rawSeconds / 60)) : 0;
-  const rawRequestedMinutes = Math.max(
-    Math.round(Number(minutesAdded) || 0),
-    computedMinutesFromSeconds
-  );
+    cappedSeconds >= 60 ? Math.floor(cappedSeconds / 60) : 0;
+  const rawRequestedMinutes =
+    rawSeconds > 0
+      ? computedMinutesFromSeconds
+      : Math.round(Number(minutesAdded) || 0);
   const effectiveMinutesAdded =
     rawRequestedMinutes > 0
-      ? Math.max(1, Math.min(180, rawRequestedMinutes))
+      ? Math.max(1, Math.min(90, rawRequestedMinutes))
       : 0;
-  const effectivePagesAdded = Math.max(
-    effectiveMinutesAdded > 0 ? 1 : 0,
-    Math.min(500, Math.round(Number(pagesAdded) || 0))
-  );
+  const effectivePagesAdded =
+    effectiveMinutesAdded > 0
+      ? Math.max(1, Math.min(250, Math.round(Number(pagesAdded) || 0)))
+      : rawSeconds === 0
+        ? Math.max(0, Math.min(250, Math.round(Number(pagesAdded) || 0)))
+        : 0;
 
-  // Tính toán Chuỗi ngày đọc liên tiếp (currentStreak & lastReadDate) chính xác theo các ngày thực tế có hoạt động đọc
+  const prevMinutesToday = isSameDay
+    ? Number(prev.totalMinutesToday) || 0
+    : Math.max(
+        Number(todayHistory?.minutes) || 0,
+        Number(prev.dailyHistory?.[todayStr]) || 0
+      );
+  const prevPagesToday = isSameDay
+    ? Number(prev.totalPagesToday) || 0
+    : Number(todayHistory?.pages) || 0;
+
+  const dateHistoryEntry = prevHistory[targetDateStr] || { minutes: 0, pages: 0 };
+  const prevTargetMinutes =
+    targetDateStr === todayStr
+      ? prevMinutesToday
+      : Math.max(
+          Number(dateHistoryEntry.minutes) || 0,
+          Number(prev.dailyHistory?.[targetDateStr]) || 0
+        );
+  const nextMinutesToday =
+    targetDateStr === todayStr
+      ? prevMinutesToday + effectiveMinutesAdded
+      : prevMinutesToday;
+  const nextTargetDateMinutes = prevTargetMinutes + effectiveMinutesAdded;
+  const nextPagesToday =
+    targetDateStr === todayStr
+      ? prevPagesToday + effectivePagesAdded
+      : prevPagesToday;
+
+  const updatedHistory = {
+    ...prevHistory,
+    [targetDateStr]: {
+      minutes: nextTargetDateMinutes,
+      pages: (Number(dateHistoryEntry.pages) || 0) + effectivePagesAdded,
+    },
+  };
+  const updatedDailyHistory: Record<string, number> = {
+    ...(prev.dailyHistory || {}),
+    [targetDateStr]: nextTargetDateMinutes,
+  };
+
+  // Tính Chuỗi ngày đọc: chỉ công nhận ngày đạt tối thiểu 20 phút tích lũy, bỏ 1 ngày là đứt chuỗi
   const prevCurrentStreak = Math.max(0, Number(prev.currentStreak) || 0);
   const prevLongestStreak = Math.max(0, Number(prev.longestStreak) || 0);
   const manualRecoveredStreak = Math.max(
     0,
     Math.round(Number(recoveredStreakDays) || 0)
+  );
+  const bridgedSet = new Set<string>(
+    Array.isArray(prev.bridgedOutageDates) ? prev.bridgedOutageDates : []
   );
   let nextStreak = prevCurrentStreak;
   let nextLastReadDate = savedLastDate;
@@ -661,29 +748,50 @@ function applyReadingSessionToStats(
     nextStreak = Math.max(prevCurrentStreak, manualRecoveredStreak);
     nextLastReadDate = todayStr;
   } else if (effectiveMinutesAdded > 0 || effectivePagesAdded > 0) {
-    const candidateHistoryDates = new Set<string>(
-      [
-        ...(prev.activeDates || []),
-        ...Object.keys(prevHistory).filter(
-          (dKey) => (Number(prevHistory[dKey]?.minutes) || 0) > 0 ||
-            (Number(prevHistory[dKey]?.pages) || 0) > 0
-        ),
-      ]
-    );
-    candidateHistoryDates.add(targetDateStr);
+    const requiredForDate = (dKey: string): number =>
+      dKey !== todayStr && typeof minStreakMinutesForDate === "function"
+        ? minStreakMinutesForDate(dKey)
+        : minStreakThreshold;
+    const candidateHistoryDates = new Set<string>([
+      ...(prev.activeDates || []).filter((dKey) => {
+        const dMin = updatedDailyHistory[dKey] ?? updatedHistory[dKey]?.minutes;
+        return dMin === undefined || Number(dMin) >= requiredForDate(dKey);
+      }),
+      ...Object.keys(updatedHistory).filter(
+        (dKey) => (Number(updatedHistory[dKey]?.minutes) || 0) >= requiredForDate(dKey)
+      ),
+      ...Object.keys(updatedDailyHistory).filter(
+        (dKey) => (Number(updatedDailyHistory[dKey]) || 0) >= requiredForDate(dKey)
+      ),
+    ]);
     const computedConsecutiveStreak = calculateStreak({
       activeDateKeys: candidateHistoryDates,
-      dailyHistory: prev.dailyHistory,
+      dailyHistory: updatedDailyHistory,
       bridgedOutageDates: prev.bridgedOutageDates,
       todayKey: todayStr,
+      lastReadDate: savedLastDate || null,
       manualStreakBase: prev.manualStreakBase || null,
       adminOverride: prev.adminOverride || null,
     });
-    nextStreak = Math.max(
-      computedConsecutiveStreak,
-      sessionStreakFloor(prevCurrentStreak, savedLastDate, targetDateStr, todayStr)
+    const floorStreak = sessionStreakFloor(
+      prevCurrentStreak,
+      savedLastDate,
+      targetDateStr,
+      todayStr,
+      nextTargetDateMinutes,
+      bridgedSet
     );
-    nextLastReadDate = savedLastDate > targetDateStr ? savedLastDate : targetDateStr;
+    nextStreak = Math.max(computedConsecutiveStreak, floorStreak);
+    if (nextTargetDateMinutes >= requiredForDate(targetDateStr)) {
+      nextLastReadDate = savedLastDate > targetDateStr ? savedLastDate : targetDateStr;
+    } else if (nextStreak === 0) {
+      nextLastReadDate = savedLastDate;
+    }
+  } else {
+    nextStreak =
+      typeof preserveUnbrokenStreak === "function"
+        ? preserveUnbrokenStreak(prevCurrentStreak, savedLastDate, todayStr, bridgedSet)
+        : prevCurrentStreak;
   }
 
   const nextLongestStreak = Math.max(
@@ -691,23 +799,6 @@ function applyReadingSessionToStats(
     nextStreak,
     manualRecoveredStreak
   );
-
-  const prevMinutesToday = isSameDay
-    ? Number(prev.totalMinutesToday) || 0
-    : Number(todayHistory?.minutes) || 0;
-  const prevPagesToday = isSameDay
-    ? Number(prev.totalPagesToday) || 0
-    : Number(todayHistory?.pages) || 0;
-
-  const dateHistoryEntry = prevHistory[targetDateStr] || { minutes: 0, pages: 0 };
-  const nextMinutesToday =
-    targetDateStr === todayStr
-      ? prevMinutesToday + effectiveMinutesAdded
-      : prevMinutesToday;
-  const nextPagesToday =
-    targetDateStr === todayStr
-      ? prevPagesToday + effectivePagesAdded
-      : prevPagesToday;
 
   const prevTotalMinutes = Math.max(
     Number(prev.totalMinutes) || 0,
@@ -720,12 +811,26 @@ function applyReadingSessionToStats(
     prevTotalMinutes + effectiveMinutesAdded
   );
 
+  let nextWeekMinutes = nextMinutesToday;
+  if (typeof getVietnamWeekDays === "function") {
+    let calendarWeek = 0;
+    for (const dayItem of getVietnamWeekDays()) {
+      const dayKey = dayItem.dateStr;
+      calendarWeek += Math.max(
+        Number(updatedDailyHistory[dayKey]) || 0,
+        Number(updatedHistory[dayKey]?.minutes) || 0,
+        dayKey === todayStr ? nextMinutesToday : 0
+      );
+    }
+    nextWeekMinutes = Math.min(nextTotalMinutes, Math.max(nextMinutesToday, calendarWeek));
+  }
+
   const nextStats: ReadingStats = {
     ...prev,
     totalMinutes: nextTotalMinutes,
     totalMinutesRead: nextTotalMinutes,
     totalMinutesToday: nextMinutesToday,
-    totalMinutesWeek: nextTotalMinutes,
+    totalMinutesWeek: nextWeekMinutes,
     totalSecondsToday: nextSecondsToday,
     totalPagesToday: nextPagesToday,
     totalPagesWeek: Math.max(
@@ -738,15 +843,10 @@ function applyReadingSessionToStats(
     ),
     currentStreak: nextStreak,
     longestStreak: nextLongestStreak,
-    lastReadDate: nextLastReadDate || todayStr,
-    lastSessionDate: nextLastReadDate || todayStr,
-    readingHistoryByDate: {
-      ...prevHistory,
-      [targetDateStr]: {
-        minutes: (Number(dateHistoryEntry.minutes) || 0) + effectiveMinutesAdded,
-        pages: (Number(dateHistoryEntry.pages) || 0) + effectivePagesAdded,
-      },
-    },
+    lastReadDate: nextLastReadDate,
+    lastSessionDate: nextLastReadDate,
+    dailyHistory: updatedDailyHistory,
+    readingHistoryByDate: updatedHistory,
   };
 
   return {
@@ -925,40 +1025,51 @@ function recoverAccountReadingStatsAndStreak(
     booksProgressPages
   );
 
-  const hasAnyReadingEvidence =
-    recoveredMinutesToday > 0 ||
-    recoveredMinutesWeek > 0 ||
-    recoveredPagesRead > 0 ||
-    (Number(baseStats.longestStreak) || 0) > 0 ||
-    (Number(baseStats.currentStreak) || 0) > 0 ||
-    distinctSessionDates.size > 0;
-
-  // Khôi phục chuỗi ngày đọc (Streak Freeze / Recovery) nếu người dùng đã từng đọc sách
-  let recoveredStreak = hasAnyReadingEvidence
-    ? Math.max(
-        1,
-        Number(baseStats.currentStreak) || 0,
-        Number(baseStats.longestStreak) || 0,
-        distinctSessionDates.size
-      )
-    : Math.max(0, Number(baseStats.currentStreak) || 0);
-
-  if (
-    hasAnyReadingEvidence &&
-    (recoveredMinutesToday > 0 || recoveredPagesToday > 0) &&
-    baseStats.lastReadDate &&
-    baseStats.lastReadDate !== todayStr
-  ) {
-    recoveredStreak = Math.max(recoveredStreak + 1, distinctSessionDates.size);
+  const recoveredDailyHistory: Record<string, number> = {
+    ...(baseStats.dailyHistory || {}),
+  };
+  for (const [dKey, val] of Object.entries(historyMap)) {
+    const m = Math.max(0, Math.round(Number(val?.minutes) || 0));
+    if (m > 0) {
+      recoveredDailyHistory[dKey] = Math.max(recoveredDailyHistory[dKey] || 0, m);
+    }
   }
+  if (recoveredMinutesToday > 0) {
+    recoveredDailyHistory[todayStr] = Math.max(
+      recoveredDailyHistory[todayStr] || 0,
+      recoveredMinutesToday
+    );
+  }
+
+  const qualifiedRecoveredDates = Object.keys(recoveredDailyHistory).filter(
+    (dKey) => (Number(recoveredDailyHistory[dKey]) || 0) >= minStreakMinutesForDate(dKey)
+  );
+  const recoveredStreak = calculateStreak({
+    activeDateKeys: qualifiedRecoveredDates,
+    dailyHistory: recoveredDailyHistory,
+    bridgedOutageDates: baseStats.bridgedOutageDates,
+    todayKey: todayStr,
+    lastReadDate: baseStats.lastReadDate || null,
+    manualStreakBase: baseStats.manualStreakBase || null,
+    adminOverride: baseStats.adminOverride || null,
+    fallbackStreak: Number(baseStats.currentStreak) || 0,
+  });
 
   const recoveredLongestStreak = Math.max(
     Number(baseStats.longestStreak) || 0,
     recoveredStreak
   );
+  const recoveredLastReadDate =
+    recoveredMinutesToday >= minStreakMinutesForDate(todayStr)
+      ? baseStats.lastReadDate && baseStats.lastReadDate > todayStr
+        ? baseStats.lastReadDate
+        : todayStr
+      : baseStats.lastReadDate || "";
 
   return sanitizeReadingStatsObject({
     ...baseStats,
+    totalMinutes: recoveredMinutesWeek,
+    totalMinutesRead: recoveredMinutesWeek,
     totalMinutesToday: recoveredMinutesToday,
     totalMinutesWeek: recoveredMinutesWeek,
     totalPagesToday: recoveredPagesToday,
@@ -966,10 +1077,9 @@ function recoverAccountReadingStatsAndStreak(
     totalPagesRead: recoveredPagesRead,
     currentStreak: recoveredStreak,
     longestStreak: recoveredLongestStreak,
-    lastReadDate:
-      baseStats.lastReadDate || (hasAnyReadingEvidence ? todayStr : ""),
-    lastSessionDate:
-      baseStats.lastSessionDate || (hasAnyReadingEvidence ? todayStr : ""),
+    lastReadDate: recoveredLastReadDate,
+    lastSessionDate: recoveredLastReadDate,
+    dailyHistory: recoveredDailyHistory,
     readingHistoryByDate: historyMap,
   });
 }
@@ -977,12 +1087,12 @@ function recoverAccountReadingStatsAndStreak(
 const INITIAL_CHALLENGES: ReadingChallenge[] = [
   {
     id: "c-1",
-    title: "Đọc 10 phút mỗi ngày",
-    target: 10,
+    title: "Đọc 20 phút mỗi ngày",
+    target: 20,
     current: 0,
     unit: "phút",
     iconName: "clock",
-    description: "Duy trì thói quen đọc sách tối thiểu 10 phút mỗi ngày để nuôi dưỡng tư duy và ngôn ngữ",
+    description: "Duy trì thói quen đọc sách tối thiểu 20 phút mỗi ngày để giữ chuỗi đọc và phát triển tư duy",
     completed: false,
   },
   {
@@ -1788,25 +1898,20 @@ function AppContent() {
       let serverReachable = false;
       let firestoreReachable = false;
 
-      // A. Tải từ Backend Server API (/api/khkt/registrations)
+      const authHeaders = await buildAuthHeaders();
       try {
-        const resRegs = await fetch(
-          `${buildSafeApiUrl("/api/khkt/registrations")}?t=${Date.now()}`,
-          { cache: "no-store", headers: await buildAuthHeaders() }
-        );
-        if (resRegs.ok) {
-          const text = await resRegs.text();
-          const data = safeParseJson<{ registrations?: StudentExperimentRegistration[] } | null>(
-            text,
-            null
-          );
-          if (data && Array.isArray(data.registrations)) {
+        const res = await fetch(buildSafeApiUrl("/api/khkt/registrations"), {
+          cache: "no-store", headers: authHeaders,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.registrations)) {
             serverList = data.registrations;
             serverReachable = true;
           }
         }
       } catch {
-        // Âm thầm bỏ qua nếu offline hoặc web tĩnh
+        // The SQL and local sources remain available.
       }
 
       // B. Tải từ máy chủ Cloud SQL (/api/db/registrations)
@@ -1905,7 +2010,7 @@ function AppContent() {
             ) {
               fetch(buildSafeApiUrl("/api/khkt/register"), {
                 method: "POST",
-                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                headers: { "Content-Type": "text/plain;charset=utf-8", ...authHeaders },
                 body: JSON.stringify({
                   ...item,
                   isBackgroundSync: true,
@@ -1923,7 +2028,7 @@ function AppContent() {
         setIsSyncingKhkt(false);
       }
     },
-    [buildSafeApiUrl]
+    [buildSafeApiUrl, hasAdminAccess, myKhktCccd, user?.email, user?.uid, user?.role, getAdminAuthHeaders]
   );
 
   // Lắng nghe thời gian thực trên Firestore (onSnapshot) + Polling 5 giây tự động
@@ -2188,8 +2293,7 @@ function AppContent() {
     async (data: Omit<StudentExperimentRegistration, "id" | "status" | "submittedAt">) => {
       setIsManualResetMode(false);
       const apiUrl = buildSafeApiUrl("/api/khkt/register");
-      const nowFormatted =
-        new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+      const nowFormatted = formatVietnamDateTimeLabel();
       const nowMs = Date.now();
       const cleanCccd = String(data.cccdNumber || "").replace(/\s+/g, "").trim();
       const deterministicId = `khkt-cccd-${cleanCccd}`;
@@ -2291,8 +2395,7 @@ function AppContent() {
       if (!hasAdminAccess) {
         return;
       }
-      const nowFormatted =
-        new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5);
+      const nowFormatted = formatVietnamDateTimeLabel();
       const nowMs = Date.now();
       const adminEmail = user?.email || ADMIN_EMAIL;
       const finalNote =
@@ -2503,8 +2606,7 @@ function AppContent() {
         likes: 0,
         likedBy: [],
         comments: [],
-        createdAt:
-          new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5),
+        createdAt: formatVietnamDateTimeLabel(),
       };
       setCommunityPosts((prev) => {
         const next = [fallbackPost, ...prev];
@@ -2619,8 +2721,7 @@ function AppContent() {
         ...commentData,
         id: `cmt-${Date.now()}`,
         postId,
-        createdAt:
-          new Date().toLocaleDateString("vi-VN") + " • " + new Date().toTimeString().slice(0, 5),
+        createdAt: formatVietnamDateTimeLabel(),
       };
       setCommunityPosts((prev) => {
         const next = prev.map((p) =>
@@ -3306,7 +3407,9 @@ function AppContent() {
 
           if (
             cloudStatsRaw.lastReadDate === todayStr ||
-            data.lastReadDate === todayStr
+            data.lastReadDate === todayStr ||
+            (Number(cloudStatsRaw.dailyHistory?.[todayStr]) || 0) > 0 ||
+            (Number(cloudStatsRaw.readingHistoryByDate?.[todayStr]?.minutes) || 0) > 0
           ) {
             maxMinutesTodayFromDoc = Math.max(
               maxMinutesTodayFromDoc,
@@ -3642,31 +3745,55 @@ function AppContent() {
             );
 
       const activeHistoryDates = Object.keys(mergedDailyHistory).filter(
-        (k) => (Number(mergedDailyHistory[k]) || 0) > 0
+        (k) => (Number(mergedDailyHistory[k]) || 0) >= minStreakMinutesForDate(k)
       );
+      const qualifiedSortedDates = [...activeHistoryDates].sort();
+      const latestQualifiedDate =
+        qualifiedSortedDates[qualifiedSortedDates.length - 1] || "";
 
       const bridgedDatesArr = Array.from(mergedBridgedOutageDates).sort();
+      const savedBaseLastReadDate = String(
+        baseCloudStatsRaw.lastReadDate || baseCloudStatsRaw.lastSessionDate || ""
+      ).trim();
 
       const finalCloudStreak = calculateStreak({
         activeDateKeys: activeHistoryDates,
         dailyHistory: mergedDailyHistory,
         bridgedOutageDates: bridgedDatesArr,
         todayKey: todayStr,
+        lastReadDate: savedBaseLastReadDate || latestQualifiedDate || null,
         adminOverride: newestAdminOverride,
         manualStreakBase: newestManualStreakBase,
         fallbackStreak: Math.max(
           maxTopLevelStreak,
-          maxStatsCurrentStreak,
-          finalCloudTotalMinutes > 0 ? 1 : 0
+          maxStatsCurrentStreak
         ),
       });
+
+      let calendarCloudWeekMinutes = 0;
+      for (const dayItem of getVietnamWeekDays()) {
+        const dKey = dayItem.dateStr;
+        calendarCloudWeekMinutes += Math.max(
+          Number(mergedDailyHistory[dKey]) || 0,
+          Number(cloudHistory[dKey]?.minutes) || 0,
+          dKey === todayStr ? cloudMinutesToday : 0
+        );
+      }
+      const resolvedCloudWeekMinutes = Math.min(
+        finalCloudTotalMinutes,
+        Math.max(cloudMinutesToday, calendarCloudWeekMinutes)
+      );
+      const resolvedCloudLastReadDate =
+        latestQualifiedDate ||
+        savedBaseLastReadDate ||
+        (cloudMinutesToday >= minStreakMinutesForDate(todayStr) ? todayStr : "");
 
       const cleanCloudStats = sanitizeReadingStatsObject({
         ...baseCloudStatsRaw,
         totalMinutes: finalCloudTotalMinutes,
         totalMinutesRead: finalCloudTotalMinutes,
         totalMinutesToday: cloudMinutesToday,
-        totalMinutesWeek: finalCloudTotalMinutes,
+        totalMinutesWeek: resolvedCloudWeekMinutes,
         totalSecondsToday: cloudMinutesToday * 60,
         totalPagesToday: cloudPagesToday,
         totalPagesWeek: finalCloudTotalPages,
@@ -3674,7 +3801,7 @@ function AppContent() {
         currentStreak: finalCloudStreak,
         streak: finalCloudStreak,
         longestStreak: Math.max(maxStatsLongestStreak, finalCloudStreak),
-        lastReadDate: latestReadDate || (finalCloudTotalMinutes > 0 ? todayStr : ""),
+        lastReadDate: resolvedCloudLastReadDate,
         dailyHistory: mergedDailyHistory,
         ...(newestManualStreakBase ? { manualStreakBase: newestManualStreakBase } : {}),
         ...(newestAdminOverride ? { adminOverride: newestAdminOverride } : {}),
@@ -4732,27 +4859,32 @@ function AppContent() {
 
     if (entryMinutes > 0 || entryPages > 0) {
       const todayIso = getVietnamDateKey(entry.readingDate || new Date());
-      let updatedStreakForToast = 1;
-      setStats((prev) => {
-        const { nextStats } = applyReadingSessionToStats(
+      const journalSessionId = `rs-journal-${newEntry.id}`;
+      const { nextStats: previewJournalStats } = applyReadingSessionToStats(
+        statsRef.current,
+        entryMinutes,
+        entryPages,
+        entryMinutes * 60,
+        todayIso
+      );
+      setStats((prev) =>
+        applyReadingSessionToStats(
           prev,
           entryMinutes,
           entryPages,
           entryMinutes * 60,
           todayIso
-        );
-        updatedStreakForToast = nextStats.currentStreak;
-        return nextStats;
-      });
+        ).nextStats
+      );
 
       showReadingSessionToastMessage(
         entryMinutes,
         entryPages,
-        Math.max(1, updatedStreakForToast)
+        previewJournalStats.currentStreak
       );
 
       recordGlobalReadingSession({
-        id: `rs-journal-${newEntry.id}`,
+        id: journalSessionId,
         uid: activeUid,
         userEmail: resolvedEmail,
         userName: resolvedName,
@@ -4791,13 +4923,28 @@ function AppContent() {
 
   // Memoized reading time handlers to prevent re-render loops
   const handleReadingTimeChange = useCallback((minutes: number) => {
+    const todayStr = getLocalTodayDateStr();
+    const safeMinutes = Math.max(0, Math.round(Number(minutes) || 0));
     setStats((prev) => {
-      if (prev.totalMinutesToday === minutes) return prev;
-      const diff = Math.max(0, minutes - prev.totalMinutesToday);
+      if (prev.totalMinutesToday === safeMinutes) return prev;
+      const diff = Math.max(0, safeMinutes - (Number(prev.totalMinutesToday) || 0));
+      const prevHistEntry = prev.readingHistoryByDate?.[todayStr] || { minutes: 0, pages: 0 };
+      const nextTodayHistMins = Math.max(Number(prevHistEntry.minutes) || 0, safeMinutes);
       return {
         ...prev,
-        totalMinutesToday: minutes,
+        totalMinutesToday: safeMinutes,
         totalMinutesWeek: (prev.totalMinutesWeek ?? 0) + diff,
+        dailyHistory: {
+          ...(prev.dailyHistory || {}),
+          [todayStr]: Math.max(Number(prev.dailyHistory?.[todayStr]) || 0, safeMinutes),
+        },
+        readingHistoryByDate: {
+          ...(prev.readingHistoryByDate || {}),
+          [todayStr]: {
+            minutes: nextTodayHistMins,
+            pages: Number(prevHistEntry.pages) || 0,
+          },
+        },
       };
     });
   }, []);
@@ -4853,27 +5000,34 @@ function AppContent() {
       if (safeMins <= 0) return;
       const todayIso = getVietnamDateKey();
       const estimatedPages = Math.max(1, Math.round(safeMins * 0.7));
-      let updatedStreakVal = 1;
+      const manualSessionId = `rs-manual-${normalizeAccountStorageId(activeUid)}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-      setStats((prev) => {
-        const { nextStats } = applyReadingSessionToStats(
+      const { nextStats: previewManualStats } = applyReadingSessionToStats(
+        statsRef.current,
+        safeMins,
+        estimatedPages,
+        safeMins * 60,
+        todayIso
+      );
+
+      setStats((prev) =>
+        applyReadingSessionToStats(
           prev,
           safeMins,
           estimatedPages,
           safeMins * 60,
           todayIso
-        );
-        updatedStreakVal = nextStats.currentStreak;
-        return nextStats;
-      });
+        ).nextStats
+      );
 
       showReadingSessionToastMessage(
         safeMins,
         estimatedPages,
-        Math.max(1, updatedStreakVal)
+        previewManualStats.currentStreak
       );
 
       recordGlobalReadingSession({
+        id: manualSessionId,
         uid: activeUid,
         userEmail: resolvedEmail,
         userName: resolvedName,
@@ -5070,41 +5224,69 @@ function AppContent() {
 
       // Tính sẵn streak ước lượng mới nhất từ statsRef để đính kèm trong CÙNG 1 lệnh setDoc
       const prevStatsSnapshot = statsRef.current;
-      const estimatedNextStreak = Math.max(
-        1,
-        safeRecoveredStreak,
-        sessionStreakFloor(
-          Number(prevStatsSnapshot?.currentStreak) || 0,
-          prevStatsSnapshot?.lastReadDate || prevStatsSnapshot?.lastSessionDate || "",
-          todayIso,
-          todayIso
-        ),
-        calculateStreak({
-          activeDateKeys: Array.from(
-            new Set([
-              ...(prevStatsSnapshot?.activeDates || []),
-              ...Object.keys(prevStatsSnapshot?.dailyHistory || {}).filter(
-                (k) => (Number(prevStatsSnapshot?.dailyHistory?.[k]) || 0) > 0
-              ),
-              todayIso,
-            ])
+      const prevSnapshotLastDate = (
+        prevStatsSnapshot?.lastReadDate ||
+        prevStatsSnapshot?.lastSessionDate ||
+        ""
+      ).trim();
+      const prevSnapshotMinutesToday =
+        prevSnapshotLastDate === todayIso
+          ? Number(prevStatsSnapshot?.totalMinutesToday) || 0
+          : Math.max(
+              Number(prevStatsSnapshot?.readingHistoryByDate?.[todayIso]?.minutes) || 0,
+              Number(prevStatsSnapshot?.dailyHistory?.[todayIso]) || 0
+            );
+      const projectedTodayMinutes = Math.max(
+        prevSnapshotMinutesToday + localDeltaMinutes,
+        sessionTotalMinutes
+      );
+      const estimatedDailyHistory: Record<string, number> = {
+        ...(prevStatsSnapshot?.dailyHistory || {}),
+        [todayIso]: projectedTodayMinutes,
+      };
+      const estimatedQualifiedDates = Array.from(
+        new Set([
+          ...(prevStatsSnapshot?.activeDates || []).filter((k) => {
+            const m = estimatedDailyHistory[k];
+            return m === undefined || Number(m) >= minStreakMinutesForDate(k);
+          }),
+          ...Object.keys(estimatedDailyHistory).filter(
+            (k) => (Number(estimatedDailyHistory[k]) || 0) >= minStreakMinutesForDate(k)
           ),
-          dailyHistory: {
-            ...(prevStatsSnapshot?.dailyHistory || {}),
-            [todayIso]:
-              (Number(prevStatsSnapshot?.dailyHistory?.[todayIso]) || 0) +
-              Math.max(deltaMinutes, 1),
-          },
-          todayKey: todayIso,
-          bridgedOutageDates: prevStatsSnapshot?.bridgedOutageDates,
-          manualStreakBase: prevStatsSnapshot?.manualStreakBase || null,
-          adminOverride: prevStatsSnapshot?.adminOverride || null,
-        })
+        ])
+      );
+      const estimatedFloorStreak = sessionStreakFloor(
+        Number(prevStatsSnapshot?.currentStreak) || 0,
+        prevSnapshotLastDate,
+        todayIso,
+        todayIso,
+        projectedTodayMinutes,
+        new Set(prevStatsSnapshot?.bridgedOutageDates || [])
+      );
+      const estimatedComputedStreak = calculateStreak({
+        activeDateKeys: estimatedQualifiedDates,
+        dailyHistory: estimatedDailyHistory,
+        todayKey: todayIso,
+        lastReadDate: prevSnapshotLastDate || null,
+        bridgedOutageDates: prevStatsSnapshot?.bridgedOutageDates,
+        manualStreakBase: prevStatsSnapshot?.manualStreakBase || null,
+        adminOverride: prevStatsSnapshot?.adminOverride || null,
+      });
+      const estimatedNextStreak = Math.max(
+        safeRecoveredStreak,
+        estimatedFloorStreak,
+        estimatedComputedStreak
       );
       const estimatedNextLongestStreak = Math.max(
         estimatedNextStreak,
         Number(prevStatsSnapshot?.longestStreak) || 0
       );
+      const projectedLastReadDate =
+        projectedTodayMinutes >= MIN_STREAK_MINUTES_PER_DAY
+          ? prevSnapshotLastDate > todayIso
+            ? prevSnapshotLastDate
+            : todayIso
+          : prevSnapshotLastDate;
 
       // Lưu bản sao cục bộ trước để hiển thị ngay lập tức
       if (sessionTotalMinutes > 0) {
@@ -5142,8 +5324,8 @@ function AppContent() {
       }
 
       // Cập nhật React state hiển thị tức thời theo deltaMinutes
-      let updatedStreakVal = Math.max(1, safeRecoveredStreak, estimatedNextStreak);
-      let latestTodayTotalMinutes = sessionTotalMinutes;
+      let updatedStreakVal = estimatedNextStreak;
+      let latestTodayTotalMinutes = projectedTodayMinutes;
 
       setStats((prev) => {
         if (readingDate !== todayIso) {
@@ -5189,27 +5371,61 @@ function AppContent() {
           [todayIso]: nextMinutesToday,
         };
 
+        const bridgedSet = new Set<string>(
+          Array.isArray(prev.bridgedOutageDates) ? prev.bridgedOutageDates : []
+        );
         let nextStreak = prevCurrentStreak;
         if (safeRecoveredStreak > 0) {
           nextStreak = Math.max(prevCurrentStreak, safeRecoveredStreak);
         } else if (sessionTotalMinutes > 0) {
-          const activeDatesFromHistory = Object.keys(updatedHistory).filter(
-            (dKey) => (Number(updatedHistory[dKey]?.minutes) || 0) > 0
+          const activeDatesFromHistory = Object.keys(updatedDailyHistory).filter(
+            (dKey) =>
+              Math.max(
+                Number(updatedDailyHistory[dKey]) || 0,
+                Number(updatedHistory[dKey]?.minutes) || 0
+              ) >= minStreakMinutesForDate(dKey)
           );
           const computedStreak = calculateStreak({
-            activeDateKeys: [...(prev.activeDates || []), ...activeDatesFromHistory],
+            activeDateKeys: [
+              ...(prev.activeDates || []).filter((dKey) => {
+                const m = updatedDailyHistory[dKey] ?? updatedHistory[dKey]?.minutes;
+                return m === undefined || Number(m) >= minStreakMinutesForDate(dKey);
+              }),
+              ...activeDatesFromHistory,
+            ],
             dailyHistory: updatedDailyHistory,
             todayKey: todayIso,
+            lastReadDate: savedLastDate || null,
             bridgedOutageDates: prev.bridgedOutageDates,
             manualStreakBase: prev.manualStreakBase || null,
             adminOverride: prev.adminOverride || null,
           });
           nextStreak = Math.max(
             computedStreak,
-            sessionStreakFloor(prevCurrentStreak, savedLastDate, todayIso, todayIso)
+            sessionStreakFloor(
+              prevCurrentStreak,
+              savedLastDate,
+              todayIso,
+              todayIso,
+              nextMinutesToday,
+              bridgedSet
+            )
+          );
+        } else {
+          nextStreak = preserveUnbrokenStreak(
+            prevCurrentStreak,
+            savedLastDate,
+            todayIso,
+            bridgedSet
           );
         }
         const nextLongestStreak = Math.max(prevLongestStreak, nextStreak);
+        const nextLastReadDate =
+          nextMinutesToday >= MIN_STREAK_MINUTES_PER_DAY
+            ? savedLastDate > todayIso
+              ? savedLastDate
+              : todayIso
+            : savedLastDate;
 
         const prevTotalMinutes = Math.max(
           Number(prev.totalMinutes) || 0,
@@ -5234,14 +5450,13 @@ function AppContent() {
           totalMinutesToday: nextMinutesToday,
           totalSecondsToday: nextSecondsToday,
           totalPagesToday: nextPagesToday,
-          totalMinutesWeek: nextTotalMinutes,
           totalPagesWeek: nextTotalPages,
           totalPagesRead: nextTotalPages,
           currentStreak: nextStreak,
           streak: nextStreak,
           longestStreak: nextLongestStreak,
-          lastReadDate: todayIso,
-          lastSessionDate: todayIso,
+          lastReadDate: nextLastReadDate,
+          lastSessionDate: nextLastReadDate,
           dailyHistory: updatedDailyHistory,
           readingHistoryByDate: updatedHistory,
         });
@@ -5267,7 +5482,7 @@ function AppContent() {
           if (c.id === "c-2") {
             const nextStreakCur = Math.min(
               c.target,
-              Math.max(c.current || 0, updatedStreakVal, 1)
+              Math.max(c.current || 0, updatedStreakVal)
             );
             return {
               ...c,
@@ -5307,11 +5522,11 @@ function AppContent() {
             cccdNumber: resolvedCccd || "",
             className: resolvedClass || "",
             school: resolvedSchool || "",
-            lastReadDate: readingDate,
-            ...(readingDate === todayIso ? {
-              streak: estimatedNextStreak,
-              longestStreak: estimatedNextLongestStreak,
-            } : {}),
+            ...(projectedLastReadDate ? { lastReadDate: readingDate === todayIso ? projectedLastReadDate : readingDate } : {}),
+            streak: estimatedNextStreak,
+            currentStreak: estimatedNextStreak,
+            readingStreak: estimatedNextStreak,
+            longestStreak: estimatedNextLongestStreak,
             updatedAt: new Date(nowMs).toISOString(),
           };
           if (deltaMinutes > 0) {

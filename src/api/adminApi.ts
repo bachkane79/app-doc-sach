@@ -1,6 +1,11 @@
 import { auth } from "../firebase";
+import { getStoredAuthHeader } from "../services/sqlApiClient";
 
 async function getAuthHeader(): Promise<HeadersInit> {
+  const stored = getStoredAuthHeader();
+  if (stored.Authorization) {
+    return stored;
+  }
   const user = auth.currentUser;
   if (!user) {
     return {};

@@ -8,7 +8,13 @@ import {
   ReadingStats,
   StudentExperimentRegistration,
 } from '../types';
-import { buildAuthHeaders, sqlApiClient, SqlAdminSnapshot } from '../services/sqlApiClient';
+import { buildAuthHeaders, sqlApiClient, SqlAdminSnapshot, getStoredAuthHeader } from '../services/sqlApiClient';
+import {
+  MIN_STREAK_MINUTES_PER_DAY,
+  STREAK_20_MIN_EFFECTIVE_DATE,
+  minStreakMinutesForDate,
+} from './activeReadingTime';
+import { isStreakUnbrokenAsOf } from './sessionStreak';
 import {
   safeGetItem,
   safeSetItem,
@@ -1014,17 +1020,19 @@ export function resolveEffectiveManualStreakBase(
  * Thuật toán tính chuỗi ngày đọc liên tiếp (Smart Streak Calculation) theo múi giờ Việt Nam (UTC+7):
  * - Gộp toàn bộ các ngày hợp lệ (<= hôm nay, >= 2020-01-01) từ `activeDateKeys` và `dailyHistory` (có số phút > 0).
  * - Nếu hôm nay (`todayKey`) đã có hoạt động đọc: đếm lùi liên tiếp từ `todayKey`.
- * - Nếu hôm nay CHƯA đọc nhưng hôm qua (`yesterdayKey`) có đọc (hoặc là ngày cầu nối sự cố): GIỮ NGUYÊN chuỗi đếm lùi.
+ * - Nếu hôm nay CHƯA đủ 20 phút nhưng hôm qua (`yesterdayKey`) đạt >= 20 phút (hoặc là ngày cầu nối sự cố): GIỮ NGUYÊN chuỗi đếm lùi.
+ * - Quy chuẩn tối thiểu 20 phút/ngày (`MIN_STREAK_MINUTES_PER_DAY = 20`); bỏ 1 ngày không cầu nối sẽ đứt chuỗi về 0 (hoặc 1 khi hôm nay đạt >= 20 phút).
  * - Hỗ trợ `bridgedOutageDates`: đi qua các ngày sự cố được Admin đánh dấu để KHÔNG đứt chuỗi mà KHÔNG bịa thêm ngày/phút đọc giả.
- * - Bảo vệ tuyệt đối giá trị Admin khôi phục/khóa cứng (`manualStreakBase` hoặc `adminOverride` chuẩn UTC+7):
- *   Nếu có `streak > 0`, chuỗi KHÔNG BAO GIỜ bị tự ý reset thấp hơn mốc khóa,
- *   và sẽ cộng thêm +1 cho mỗi ngày đọc mới hợp lệ phát sinh sau `baseDate` (<= hôm nay).
+ * - Bảo vệ giá trị Admin khôi phục/khóa cứng (`manualStreakBase` hoặc `adminOverride` chuẩn UTC+7) khi còn liên tiếp tới hiện tại.
  */
 export function calculateStreak(params: {
   activeDateKeys?: Iterable<string>;
   dailyHistory?: Record<string, number> | null;
   bridgedOutageDates?: Iterable<string> | null;
   todayKey?: string;
+  minMinutesPerDay?: number;
+  effectiveDate?: string;
+  lastReadDate?: string | null;
   manualStreakBase?: {
     streak: number;
     baseDate?: string;
@@ -1042,29 +1050,47 @@ export function calculateStreak(params: {
       ? params.todayKey
       : getVietnamDateKey();
   const yesterdayKey = shiftVietnamDateKey(todayKey, -1);
+  const minMinutesPerDay = Math.max(
+    1,
+    Number(params.minMinutesPerDay) || MIN_STREAK_MINUTES_PER_DAY
+  );
+  const effectiveDate =
+    params.effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(params.effectiveDate)
+      ? params.effectiveDate
+      : STREAK_20_MIN_EFFECTIVE_DATE;
 
   const isPlausiblePastOrTodayDate = (norm: string): boolean =>
     /^\d{4}-\d{2}-\d{2}$/.test(norm) && norm >= '2020-01-01' && norm <= todayKey;
 
+  const dailyMinutesByDate = new Map<string, number>();
   const validDateSet = new Set<string>();
-  if (params.activeDateKeys) {
-    for (const raw of params.activeDateKeys) {
-      if (!raw) continue;
-      const norm = getVietnamDateKey(raw, '');
-      if (isPlausiblePastOrTodayDate(norm)) {
+
+  if (params.dailyHistory && typeof params.dailyHistory === 'object') {
+    for (const [rawDate, mins] of Object.entries(params.dailyHistory)) {
+      const safeMins = Number(mins);
+      if (!Number.isFinite(safeMins) || safeMins < 0) continue;
+      const norm = getVietnamDateKey(rawDate, '');
+      if (!isPlausiblePastOrTodayDate(norm)) continue;
+      const prev = dailyMinutesByDate.get(norm) ?? 0;
+      const mergedMins = Math.max(prev, safeMins);
+      dailyMinutesByDate.set(norm, mergedMins);
+      if (mergedMins >= minStreakMinutesForDate(norm, effectiveDate, minMinutesPerDay)) {
         validDateSet.add(norm);
       }
     }
   }
 
-  if (params.dailyHistory && typeof params.dailyHistory === 'object') {
-    for (const [rawDate, mins] of Object.entries(params.dailyHistory)) {
-      const safeMins = Number(mins);
-      if (Number.isFinite(safeMins) && safeMins > 0) {
-        const norm = getVietnamDateKey(rawDate, '');
-        if (isPlausiblePastOrTodayDate(norm)) {
-          validDateSet.add(norm);
-        }
+  if (params.activeDateKeys) {
+    for (const raw of params.activeDateKeys) {
+      if (!raw) continue;
+      const norm = getVietnamDateKey(raw, '');
+      if (!isPlausiblePastOrTodayDate(norm)) continue;
+      const recordedMins = dailyMinutesByDate.get(norm);
+      if (
+        recordedMins === undefined ||
+        recordedMins >= minStreakMinutesForDate(norm, effectiveDate, minMinutesPerDay)
+      ) {
+        validDateSet.add(norm);
       }
     }
   }
@@ -1080,7 +1106,7 @@ export function calculateStreak(params: {
     }
   }
 
-  // Hàm đếm lùi các ngày đọc thực tế, cho phép bước qua tối đa 31 ngày cầu nối sự cố liên tiếp mà KHÔNG cộng ngày giả
+  // Hàm đếm lùi các ngày đọc đạt >= 20 phút, cho phép bước qua tối đa 31 ngày cầu nối sự cố liên tiếp mà KHÔNG cộng ngày giả
   const countBackwardWithBridges = (startDate: string): number => {
     let count = 0;
     let cursor = startDate;
@@ -1102,7 +1128,7 @@ export function calculateStreak(params: {
     return count;
   };
 
-  // 1. Đếm chuỗi ngày đọc liên tiếp gần nhất tính lùi từ hôm nay (hoặc hôm qua nếu hôm nay chưa đọc) theo đúng múi giờ Việt Nam (UTC+7)
+  // 1. Đếm chuỗi ngày đọc liên tiếp gần nhất tính lùi từ hôm nay (hoặc hôm qua nếu hôm nay chưa đủ 20 phút) theo múi giờ Việt Nam (UTC+7)
   let currentActiveStreak = 0;
   if (validDateSet.has(todayKey)) {
     currentActiveStreak = countBackwardWithBridges(todayKey);
@@ -1112,62 +1138,71 @@ export function calculateStreak(params: {
     currentActiveStreak = countBackwardWithBridges(todayKey);
   }
 
-  // Tìm ngày đọc gần nhất trong validDateSet & chuỗi liên tiếp tại mốc đó
-  // (bảo vệ học sinh bị hụt 1-2 ngày do sự cố Firestore quota/b815 mà vẫn còn dữ liệu gần đây trong 3 ngày)
-  let latestActiveDate = '';
-  validDateSet.forEach((dKey) => {
-    if (dKey <= todayKey && (!latestActiveDate || dKey > latestActiveDate)) {
-      latestActiveDate = dKey;
-    }
-  });
-  let consecutiveFromLatest = 0;
-  if (latestActiveDate) {
-    consecutiveFromLatest = countBackwardWithBridges(latestActiveDate);
-  }
-  const outageGraceCutoff = shiftVietnamDateKey(todayKey, -3);
-  const isWithinGraceWindow = Boolean(latestActiveDate && latestActiveDate >= outageGraceCutoff);
   const safeFallbackStreak = Math.max(
     0,
     Math.min(3650, Math.round(Number(params.fallbackStreak) || 0))
   );
+  const lastReadIso = params.lastReadDate
+    ? getVietnamDateKey(params.lastReadDate, '')
+    : '';
+  const hasUnbrokenLastReadAnchor = Boolean(
+    lastReadIso &&
+      isPlausiblePastOrTodayDate(lastReadIso) &&
+      isStreakUnbrokenAsOf(lastReadIso, todayKey, bridgedSet) &&
+      (dailyMinutesByDate.get(lastReadIso) === undefined ||
+        dailyMinutesByDate.get(lastReadIso)! >=
+          minStreakMinutesForDate(lastReadIso, effectiveDate, minMinutesPerDay))
+  );
 
-  // 2. Bảo vệ giá trị Chuỗi ngày đọc đã được Admin khôi phục / khóa cứng (manualStreakBase hoặc adminOverride chuẩn UTC+7)
+  // 2. Bảo vệ giá trị Chuỗi ngày đọc đã được Admin khôi phục / khóa cứng (chỉ giữ khi không đứt chuỗi sau baseDate)
   const lockedBase = resolveEffectiveManualStreakBase(
     params.manualStreakBase,
     params.adminOverride,
     todayKey
   );
 
-  if (lockedBase && lockedBase.streak > 0) {
+  if (lockedBase && lockedBase.streak > 0 && lockedBase.baseDate <= todayKey) {
     const baseStreak = lockedBase.streak;
     const baseDate = lockedBase.baseDate;
 
-    let newDaysAfterBase = 0;
-    validDateSet.forEach((dKey) => {
-      if (dKey > baseDate && dKey <= todayKey) {
-        newDaysAfterBase++;
+    let unbrokenAfterBase = true;
+    let consecutiveDaysAfterBase = 0;
+    let cursor = shiftVietnamDateKey(baseDate, 1);
+    let steps = 0;
+
+    while (cursor <= todayKey && steps < 4000) {
+      steps++;
+      if (validDateSet.has(cursor)) {
+        consecutiveDaysAfterBase++;
+      } else if (bridgedSet.has(cursor)) {
+        // Ngày cầu nối sự cố giữ liên tiếp nhưng không cộng thêm ngày
+      } else if (cursor < todayKey) {
+        // Thiếu 1 ngày trước hôm nay mà không có cầu nối -> chuỗi khóa đã bị đứt
+        unbrokenAfterBase = false;
+        break;
       }
-    });
+      cursor = shiftVietnamDateKey(cursor, 1);
+    }
 
-    const protectedStreak = Math.min(3650, baseStreak + newDaysAfterBase);
-    return Math.max(currentActiveStreak, protectedStreak);
+    if (unbrokenAfterBase) {
+      const protectedStreak = Math.min(3650, baseStreak + consecutiveDaysAfterBase);
+      return Math.max(currentActiveStreak, protectedStreak);
+    }
   }
 
-  // 3. Nếu đang đọc liên tiếp hôm nay/hôm qua -> không bao giờ cắt tụt thấp hơn chuỗi thực đã lưu trên Firestore (`fallbackStreak`)
+  // 3. Nếu đang có chuỗi liên tiếp tính từ hôm nay/hôm qua -> chỉ dùng fallbackStreak khi anchor còn nguyên vẹn
   if (currentActiveStreak > 0) {
-    return Math.max(currentActiveStreak, safeFallbackStreak);
+    return hasUnbrokenLastReadAnchor
+      ? Math.max(currentActiveStreak, safeFallbackStreak)
+      : currentActiveStreak;
   }
 
-  // 4. Nếu ngày đọc gần nhất nằm trong cửa sổ 3 ngày (tránh mất oan chuỗi vì hụt ghi do sự cố quota/b815) -> giữ chuỗi gần nhất / đã lưu
-  if (isWithinGraceWindow) {
-    return Math.max(consecutiveFromLatest, safeFallbackStreak);
+  // 4. Bỏ 1 ngày không đọc là đứt chuỗi về 0; chỉ giữ fallbackStreak khi lastReadDate xác nhận còn liên tiếp tới hôm qua/hôm nay
+  if (hasUnbrokenLastReadAnchor && safeFallbackStreak > 0) {
+    return safeFallbackStreak;
   }
 
-  if (validDateSet.size > 0) {
-    return currentActiveStreak;
-  }
-
-  return safeFallbackStreak;
+  return 0;
 }
 
 export function toLocalDateIso(date: Date): string {
@@ -3211,19 +3246,29 @@ export function aggregateUserReadingAnalytics(params: {
       ? Math.round(verifiedScores.reduce((a, b) => a + b, 0) / verifiedScores.length)
       : null;
 
-  // Tập hợp ĐẦY ĐỦ toàn bộ các ngày thực sự có hoạt động đọc hợp lệ (minutes > 0) từ tất cả các nguồn trên Firestore (không bỏ sót lịch sử cũ!)
-  const yesterdayIso = shiftVietnamDateKey(todayIso, -1);
-  const allActiveDatesSet = new Set<string>();
+  // Tập hợp các ngày đạt ngưỡng tối thiểu 20 phút đọc/ngày từ tất cả các nguồn
+  const sessionMinutesByDate = new Map<string, number>();
   allSessions.forEach((s) => {
     if (s.minutes > 0 && s.dateIso) {
       const cleanDate = normalizeToVietnamDateIso(s.dateIso, s.timestampMs, '');
-      if (cleanDate) allActiveDatesSet.add(cleanDate);
+      if (cleanDate) {
+        sessionMinutesByDate.set(
+          cleanDate,
+          (sessionMinutesByDate.get(cleanDate) || 0) + s.minutes
+        );
+      }
+    }
+  });
+  const allActiveDatesSet = new Set<string>();
+  sessionMinutesByDate.forEach((mins, cleanDate) => {
+    if (mins >= minStreakMinutesForDate(cleanDate)) {
+      allActiveDatesSet.add(cleanDate);
     }
   });
   for (const [dKey, mins] of Object.entries(mergedDailyHistory)) {
-    if ((Number(mins) || 0) > 0) {
-      const cleanDate = normalizeToVietnamDateIso(dKey, undefined, '');
-      if (cleanDate) allActiveDatesSet.add(cleanDate);
+    const cleanDate = normalizeToVietnamDateIso(dKey, undefined, '');
+    if (cleanDate && (Number(mins) || 0) >= minStreakMinutesForDate(cleanDate)) {
+      allActiveDatesSet.add(cleanDate);
     }
   }
   if (
@@ -3231,30 +3276,30 @@ export function aggregateUserReadingAnalytics(params: {
     typeof params.readingStats.readingHistoryByDate === 'object'
   ) {
     for (const [dKey, dVal] of Object.entries(params.readingStats.readingHistoryByDate)) {
-      if ((Number((dVal as any)?.minutes) || 0) > 0) {
-        const cleanDate = normalizeToVietnamDateIso(dKey, undefined, '');
-        if (cleanDate) allActiveDatesSet.add(cleanDate);
+      const cleanDate = normalizeToVietnamDateIso(dKey, undefined, '');
+      if (cleanDate && (Number((dVal as any)?.minutes) || 0) >= minStreakMinutesForDate(cleanDate)) {
+        allActiveDatesSet.add(cleanDate);
       }
     }
   }
   if (Array.isArray(params.readingStats?.activeDates)) {
     params.readingStats.activeDates.forEach((dKey) => {
       const cleanDate = normalizeToVietnamDateIso(dKey, undefined, '');
-      if (cleanDate) allActiveDatesSet.add(cleanDate);
+      if (
+        cleanDate &&
+        (mergedDailyHistory[cleanDate] === undefined ||
+          Number(mergedDailyHistory[cleanDate]) >= minStreakMinutesForDate(cleanDate))
+      ) {
+        allActiveDatesSet.add(cleanDate);
+      }
     });
   }
-  if (
-    params.readingStats?.lastReadDate &&
-    isExplicitValidDateString(params.readingStats.lastReadDate) &&
-    totalMinutes > 0
-  ) {
-    const cleanDate = normalizeToVietnamDateIso(params.readingStats.lastReadDate, undefined, '');
-    if (cleanDate) {
-      allActiveDatesSet.add(cleanDate);
-    }
-  }
 
-  const uniqueDatesDesc = Array.from(allActiveDatesSet).sort((a, b) => (a > b ? -1 : 1));
+  const lastReadAnchorDate =
+    params.readingStats?.lastReadDate &&
+    isExplicitValidDateString(params.readingStats.lastReadDate)
+      ? normalizeToVietnamDateIso(params.readingStats.lastReadDate, undefined, '')
+      : '';
 
   const fallbackStoredStreak = Math.max(
     0,
@@ -3267,15 +3312,23 @@ export function aggregateUserReadingAnalytics(params: {
     dailyHistory: mergedDailyHistory,
     bridgedOutageDates: resolvedBridgedOutageDates,
     todayKey: todayIso,
+    lastReadDate: lastReadAnchorDate || null,
     adminOverride: resolvedAdminOverride || null,
     manualStreakBase: resolvedManualStreakBase || null,
-    fallbackStreak: totalMinutes > 0 ? Math.max(1, fallbackStoredStreak) : 0,
+    fallbackStreak: fallbackStoredStreak,
   });
 
   // Xây dựng biểu đồ cá nhân 7 ngày & 4 tuần SAU KHI đã hoàn thiện đầy đủ mergedDailyHistory
   const dailySeries7Days = buildContinuous7DaysSeries(allSessions, new Date(), mergedDailyHistory);
   const weeklySeries4Weeks = buildContinuous4WeeksSeries(allSessions, new Date(), mergedDailyHistory);
   const minutesThisWeek = dailySeries7Days.reduce((sum, d) => sum + d.minutes, 0);
+
+  const uniqueDatesDesc = Array.from(
+    new Set([
+      ...allActiveDatesSet,
+      ...Object.keys(mergedDailyHistory).filter((d) => (Number(mergedDailyHistory[d]) || 0) > 0),
+    ])
+  ).sort((a, b) => (a > b ? -1 : 1));
 
   const lastActiveIso =
     uniqueDatesDesc[0] || booksReadList[0]?.lastReadDateIso || '';
@@ -3437,8 +3490,9 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
   });
 
   // 1. Tải thêm Phiên đọc sách từ nguồn phụ Backend (nếu có server Express; bỏ qua im lặng ở môi trường static/preview vì đã đọc trực tiếp Firestore)
+  const resolvedAdminHeaders = { ...getStoredAuthHeader(), ...adminAuthHeaders };
   try {
-    const res = await fetch('/api/khkt/reading-sessions', { headers: await buildAuthHeaders() });
+    const res = await fetch('/api/khkt/reading-sessions', { headers: resolvedAdminHeaders });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -3549,7 +3603,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   // 2. Tải thêm Phiên đọc sách giấy từ nguồn phụ Backend (nếu có) & Cloud SQL
   try {
-    const res = await fetch('/api/khkt/paper-sessions', { headers: await buildAuthHeaders() });
+    const res = await fetch('/api/khkt/paper-sessions?all=true', { headers: resolvedAdminHeaders });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -3582,7 +3636,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   // 3. Tải danh sách Hồ sơ đăng ký KHKT từ Cloud SQL (& nguồn phụ Backend nếu có)
   try {
-    const res = await fetch('/api/khkt/registrations', { headers: await buildAuthHeaders() });
+    const res = await fetch('/api/khkt/registrations', { headers: resolvedAdminHeaders });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -5100,7 +5154,7 @@ export async function assignUnassignedRecordToReader(params: {
   try {
     await fetch('/api/khkt/reading-sessions/assign', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getStoredAuthHeader() },
       body: JSON.stringify({
         recordId: record.id,
         targetUid: targetReader.uid,
@@ -5596,16 +5650,27 @@ export function recalculateReaderProfileFromDeduplicatedSessions(
   const minutesThisWeek = nextDaily7Days.reduce((sum, d) => sum + d.minutes, 0);
 
   const allActiveDatesSet = new Set<string>();
+  const profileSessionDailySum = new Map<string, number>();
   deduplicatedSessions.forEach((s) => {
     if (s.minutes > 0 && s.dateIso) {
       const cleanDate = getVietnamDateKey(s.dateIso, '');
-      if (cleanDate) allActiveDatesSet.add(cleanDate);
+      if (cleanDate) {
+        profileSessionDailySum.set(
+          cleanDate,
+          (profileSessionDailySum.get(cleanDate) || 0) + s.minutes
+        );
+      }
+    }
+  });
+  profileSessionDailySum.forEach((mins, cleanDate) => {
+    if (mins >= minStreakMinutesForDate(cleanDate)) {
+      allActiveDatesSet.add(cleanDate);
     }
   });
   for (const [dKey, mins] of Object.entries(mergedDailyHistory)) {
-    if ((Number(mins) || 0) > 0) {
-      const cleanDate = getVietnamDateKey(dKey, '');
-      if (cleanDate) allActiveDatesSet.add(cleanDate);
+    const cleanDate = getVietnamDateKey(dKey, '');
+    if (cleanDate && (Number(mins) || 0) >= minStreakMinutesForDate(cleanDate)) {
+      allActiveDatesSet.add(cleanDate);
     }
   }
   const uniqueDatesDesc = Array.from(allActiveDatesSet).sort((a, b) => (a > b ? -1 : 1));
@@ -5619,9 +5684,10 @@ export function recalculateReaderProfileFromDeduplicatedSessions(
     activeDateKeys: uniqueDatesDesc,
     dailyHistory: mergedDailyHistory,
     todayKey: todayIso,
+    lastReadDate: profile.lastActiveIso ? getVietnamDateKey(profile.lastActiveIso, '') : null,
     adminOverride: profile.adminOverride || null,
     manualStreakBase: profile.manualStreakBase || null,
-    fallbackStreak: totalMinutes > 0 ? Math.max(1, prevProfileStreak) : prevProfileStreak,
+    fallbackStreak: prevProfileStreak,
   });
 
   const lastActiveIso = uniqueDatesDesc[0] || profile.lastActiveIso || todayIso;
@@ -5762,7 +5828,6 @@ export function applyDirectOverrideToProfileObject(
 
     const hasExplicitStreakInput = Number(override.streak) > 0;
     const recalculatedStreakFromHistory = calculateStreak({
-      activeDateKeys: nextSessions.filter((s) => s.minutes > 0).map((s) => s.dateIso),
       dailyHistory: nextDailyHistory,
       todayKey: todayIso,
       manualStreakBase: hasExplicitStreakInput ? null : profile.manualStreakBase || null,
@@ -5792,7 +5857,6 @@ export function applyDirectOverrideToProfileObject(
     const finalStreak = hasExplicitStreakInput
       ? baseAdminStreak
       : calculateStreak({
-          activeDateKeys: nextSessions.filter((s) => s.minutes > 0).map((s) => s.dateIso),
           dailyHistory: nextDailyHistory,
           todayKey: todayIso,
           manualStreakBase: nextManualStreakBase || null,
@@ -5992,7 +6056,7 @@ export function updateReaderInStateAndStorage(
         };
 
         const activeDates = Object.keys(nextDailyHistory)
-          .filter((k) => (Number(nextDailyHistory[k]) || 0) > 0)
+          .filter((k) => (Number(nextDailyHistory[k]) || 0) >= minStreakMinutesForDate(k))
           .sort();
         const latestReadDateKey =
           activeDates[activeDates.length - 1] || recalculated.lastActiveIso || cleanDateIso;
@@ -6566,6 +6630,7 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
     const nextStreak = calculateStreak({
       dailyHistory: mergedDailyHistory,
       todayKey: todayIso,
+      lastReadDate: reader.lastActiveIso ? getVietnamDateKey(reader.lastActiveIso, '') : null,
       adminOverride: reader.adminOverride || null,
       manualStreakBase: reader.manualStreakBase || null,
       fallbackStreak: reader.currentStreak || 0,
@@ -6585,8 +6650,13 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
           pages: sanitizeSessionPages(0, mins, `${reader.uid}-${dKey}`),
         };
       }
-      const activeDates = Object.keys(mergedDailyHistory).sort();
-      const latestReadDate = activeDates[activeDates.length - 1] || todayIso;
+      const activeDates = Object.keys(mergedDailyHistory)
+        .filter((k) => (Number(mergedDailyHistory[k]) || 0) >= minStreakMinutesForDate(k))
+        .sort();
+      const latestReadDate =
+        activeDates[activeDates.length - 1] ||
+        (reader.lastActiveIso ? getVietnamDateKey(reader.lastActiveIso, '') : '') ||
+        todayIso;
 
       const syncedStats: ReadingStats = {
         totalMinutes: nextTotalMinutes,

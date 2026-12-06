@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Book, PaperReadingSession, PaperVerificationQuestion } from "../types";
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
 import { buildAuthHeaders, sqlApiClient } from "../services/sqlApiClient";
+import { formatVietnamDateTimeLabel } from "../utils/vietnamTime";
 import {
   Camera,
   X,
@@ -130,26 +131,30 @@ export async function fetchAllPaperReadingSessionsFromCloud(filter?: {
     if (item && item.id) byId.set(item.id, item);
   }
 
-  // Server API (legacy disk + Cloud SQL)
-  try {
-    const res = (filter?.isAdmin || filter?.uid || filter?.email) ? await fetch("/api/khkt/paper-sessions", {
-      cache: "no-store", headers: await buildAuthHeaders(),
-    }) : null;
-    if (res?.ok) {
-      const data = await res.json();
-      if (Array.isArray(data?.sessions)) {
-        for (const item of data.sessions) {
-          if (item && item.id) {
-            byId.set(item.id, { ...(byId.get(item.id) || {}), ...item });
-          }
-        }
-      }
-    }
-  } catch {}
-
   const hasScopedIdentity = Boolean(
     filter?.uid?.trim() || filter?.email?.trim() || filter?.cccdNumber?.trim()
   );
+  if (filter?.isAdmin || hasScopedIdentity) {
+    try {
+      const qs = new URLSearchParams({ _t: String(Date.now()) });
+      if (filter?.isAdmin) qs.set("all", "true");
+      const res = await fetch(`/api/khkt/paper-sessions?${qs.toString()}`, {
+        cache: "no-store",
+        headers: await buildAuthHeaders(),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.sessions)) {
+          for (const item of data.sessions) {
+            if (item && item.id) {
+              byId.set(item.id, { ...(byId.get(item.id) || {}), ...item });
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   if (filter?.isAdmin || hasScopedIdentity) {
     try {
       const sqlSessions = await sqlApiClient.listPaperSessions(
@@ -1122,10 +1127,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     const finalSeconds = Math.min(MAX_READING_SECONDS, Math.max(0, elapsedSeconds));
     const finalMinutes = completedReadingMinutes(finalSeconds);
     if (finalMinutes < 1) return;
-    const nowFormatted =
-      new Date().toLocaleDateString("vi-VN") +
-      " • " +
-      new Date().toTimeString().slice(0, 5);
+    const nowFormatted = formatVietnamDateTimeLabel();
     const readingDate = getVietnamDateKey(readingFinishedAtRef.current ?? Date.now());
 
     const primaryImage =

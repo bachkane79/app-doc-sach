@@ -51,7 +51,14 @@ import {
   FIRESTORE_SYNC_STATUS_EVENT,
   FirestoreSyncStatusDetail,
   getLastFirestoreSyncStatus,
+  getVietnamDateKey,
 } from "../utils/readingAnalytics";
+import {
+  activeSegmentMs,
+  completedReadingMinutes,
+  READING_IDLE_TIMEOUT_MS,
+  MAX_READING_SECONDS,
+} from "../utils/activeReadingTime";
 
 export interface MyReadingCornerStatsProps {
   stats?: ReadingStats;
@@ -181,9 +188,11 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
   const sessionIdRef = useRef<string>(generateReadingSessionId());
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isIntervalTickingRef = useRef<boolean>(false);
-  const CLOUD_SYNC_BATCH_MINUTES = 5;
+  const CLOUD_SYNC_BATCH_MINUTES = 1;
   const creditedMinutesRef = useRef<number>(0);
   const lastTickAtRef = useRef<number | null>(null);
+  const lastInteractionAtRef = useRef<number>(Date.now());
+  const sessionDateKeyRef = useRef<string>(getVietnamDateKey());
   const lastPeriodicSaveAtRef = useRef<number>(Date.now());
   const lastAutoCheckpointAtRef = useRef<number>(Date.now());
   const sessionStartMsRef = useRef<number>(0);
@@ -195,19 +204,28 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
   const isPausedRef = useRef<boolean>(false);
   const isManuallyPausedRef = useRef<boolean>(false);
   const isAutoPausedByVisibilityRef = useRef<boolean>(false);
+  const isAutoPausedByAfkRef = useRef<boolean>(false);
   const isIntegratedReaderOpenRef = useRef<boolean>(false);
   const hasCommittedCurrentSessionRef = useRef<boolean>(false);
   const isCommittingSessionRef = useRef<boolean>(false);
 
   const computeExactCornerElapsedMs = (): number => {
-    const activeSegmentMs =
+    const activeSegMs =
       isReadingRef.current &&
       !isPausedRef.current &&
       activeStartTimeRef.current !== null &&
       (typeof document === "undefined" || document.visibilityState === "visible")
-        ? Math.max(0, Date.now() - activeStartTimeRef.current)
+        ? activeSegmentMs(
+            activeStartTimeRef.current,
+            Date.now(),
+            lastTickAtRef.current,
+            lastInteractionAtRef.current
+          )
         : 0;
-    return Math.max(0, accumulatedMsRef.current + activeSegmentMs);
+    return Math.min(
+      MAX_READING_SECONDS * 1000,
+      Math.max(0, accumulatedMsRef.current + activeSegMs)
+    );
   };
 
   const computeExactCornerElapsedSeconds = (): number => {
@@ -304,19 +322,34 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     }
   }, [selectedBook?.id, readablePages.length]);
 
-  // Tự động tạm dừng (pause) & cộng dồn vào accumulatedTime khi chuyển tab / thu nhỏ app / tắt màn hình,
-  // đồng thời lưu ngay bản ghi của `sessionId` hiện tại xuống localStorage & sendBeacon để chống mất lượt đọc khi thoát ngang.
+  // Tự động tạm dừng (pause) & cộng dồn bằng activeSegmentMs khi chuyển tab / thu nhỏ app / mất focus hoặc AFK.
+  // Không tự chạy lại khi quay tab (người dùng chủ động bấm Tiếp tục).
   useEffect(() => {
-    const pauseCornerForBackground = (sendBeaconOnHide = false) => {
+    const markInteraction = () => {
+      lastInteractionAtRef.current = Date.now();
+    };
+    const pauseCornerForBackground = () => {
       if (!isReadingRef.current) return;
       const now = Date.now();
       if (!isPausedRef.current && activeStartTimeRef.current !== null) {
-        accumulatedMsRef.current += Math.max(0, now - activeStartTimeRef.current);
+        accumulatedMsRef.current = Math.min(
+          MAX_READING_SECONDS * 1000,
+          accumulatedMsRef.current +
+            activeSegmentMs(
+              activeStartTimeRef.current,
+              now,
+              lastTickAtRef.current,
+              lastInteractionAtRef.current
+            )
+        );
       }
       activeStartTimeRef.current = null;
       lastTickAtRef.current = null;
       lastPeriodicSaveAtRef.current = now;
-      const exactSec = Math.floor(accumulatedMsRef.current / 1000);
+      const exactSec = Math.min(
+        MAX_READING_SECONDS,
+        Math.floor(accumulatedMsRef.current / 1000)
+      );
       elapsedSecondsRef.current = exactSec;
       if (!isManuallyPausedRef.current) {
         isAutoPausedByVisibilityRef.current = true;
@@ -341,76 +374,33 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       );
     };
 
-    const resumeCornerIfEligible = () => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
-        return;
-      }
-      if (
-        isReadingRef.current &&
-        isIntegratedReaderOpenRef.current &&
-        isAutoPausedByVisibilityRef.current &&
-        !isManuallyPausedRef.current
-      ) {
-        const now = Date.now();
-        activeStartTimeRef.current = now;
-        lastTickAtRef.current = now;
-        lastPeriodicSaveAtRef.current = now;
-        isAutoPausedByVisibilityRef.current = false;
-        isPausedRef.current = false;
-        const exactSec = Math.floor(accumulatedMsRef.current / 1000);
-        elapsedSecondsRef.current = exactSec;
-        setElapsedSeconds(exactSec);
-        setIsPaused(false);
-        saveReadingTimerState(
-          {
-            sessionId: sessionIdRef.current,
-            isReading: true,
-            isPaused: false,
-            elapsedSeconds: exactSec,
-            accumulatedMs: accumulatedMsRef.current,
-            lastTickAt: now,
-            sessionPages: sessionPagesRef.current,
-            bookId: selectedBookRef.current?.id || "",
-            bookTitle: selectedBookRef.current?.title || "",
-            bookAuthor: selectedBookRef.current?.author || "",
-          },
-          false
-        );
-      }
-    };
-
     const handleVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        pauseCornerForBackground(true);
-      } else if (document.visibilityState === "visible") {
-        resumeCornerIfEligible();
+        pauseCornerForBackground();
       }
     };
 
     const handleWindowBlur = () => {
       window.setTimeout(() => {
         if (typeof document !== "undefined" && !document.hasFocus()) {
-          pauseCornerForBackground(false);
+          pauseCornerForBackground();
         }
       }, 40);
     };
 
-    const handleWindowFocus = () => {
-      resumeCornerIfEligible();
-    };
-
+    const interactionEvents = ["mousemove", "mousedown", "keydown", "scroll", "touchstart", "wheel", "pointerdown"];
+    interactionEvents.forEach((ev) => window.addEventListener(ev, markInteraction, { passive: true }));
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleWindowBlur);
-    window.addEventListener("focus", handleWindowFocus);
     return () => {
+      interactionEvents.forEach((ev) => window.removeEventListener(ev, markInteraction));
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleWindowBlur);
-      window.removeEventListener("focus", handleWindowFocus);
     };
   }, []);
 
   // ============================================================================
-  // 2. ACCURATE READING TIMER INTERVAL WITH Date.now() - startTime (250ms) & CLEANUP
+  // 2. ACCURATE READING TIMER INTERVAL WITH activeSegmentMs & AFK / MIDNIGHT GUARD
   // ============================================================================
   useEffect(() => {
     if (timerRef.current) {
@@ -420,10 +410,12 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     isIntervalTickingRef.current = false;
 
     if (isReading && !isPaused) {
+      const startNow = Date.now();
       if (activeStartTimeRef.current === null) {
-        activeStartTimeRef.current = Date.now();
+        activeStartTimeRef.current = startNow;
       }
-      lastTickAtRef.current = Date.now();
+      lastTickAtRef.current = startNow;
+      lastInteractionAtRef.current = startNow;
       acquireGlobalReadingTimerLock("corner-reader");
       timerRef.current = setInterval(() => {
         if (isIntervalTickingRef.current) return;
@@ -433,10 +425,23 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
           const now = Date.now();
           if (typeof document !== "undefined" && document.visibilityState !== "visible") {
             if (activeStartTimeRef.current !== null) {
-              accumulatedMsRef.current += Math.max(0, now - activeStartTimeRef.current);
+              accumulatedMsRef.current = Math.min(
+                MAX_READING_SECONDS * 1000,
+                accumulatedMsRef.current +
+                  activeSegmentMs(
+                    activeStartTimeRef.current,
+                    now,
+                    lastTickAtRef.current,
+                    lastInteractionAtRef.current
+                  )
+              );
               activeStartTimeRef.current = null;
             }
-            const pausedSec = Math.floor(accumulatedMsRef.current / 1000);
+            lastTickAtRef.current = null;
+            const pausedSec = Math.min(
+              MAX_READING_SECONDS,
+              Math.floor(accumulatedMsRef.current / 1000)
+            );
             elapsedSecondsRef.current = pausedSec;
             isAutoPausedByVisibilityRef.current = !isManuallyPausedRef.current;
             isPausedRef.current = true;
@@ -460,12 +465,85 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
             return;
           }
 
+          if (
+            now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS ||
+            (lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000)
+          ) {
+            if (activeStartTimeRef.current !== null) {
+              accumulatedMsRef.current = Math.min(
+                MAX_READING_SECONDS * 1000,
+                accumulatedMsRef.current +
+                  activeSegmentMs(
+                    activeStartTimeRef.current,
+                    now,
+                    lastTickAtRef.current,
+                    lastInteractionAtRef.current
+                  )
+              );
+              activeStartTimeRef.current = null;
+            }
+            lastTickAtRef.current = null;
+            const afkSec = Math.min(
+              MAX_READING_SECONDS,
+              Math.floor(accumulatedMsRef.current / 1000)
+            );
+            elapsedSecondsRef.current = afkSec;
+            isAutoPausedByAfkRef.current = true;
+            isPausedRef.current = true;
+            setElapsedSeconds(afkSec);
+            setIsPaused(true);
+            saveReadingTimerState(
+              {
+                sessionId: sessionIdRef.current,
+                isReading: true,
+                isPaused: true,
+                elapsedSeconds: afkSec,
+                accumulatedMs: accumulatedMsRef.current,
+                lastTickAt: null,
+                sessionPages: sessionPagesRef.current,
+                bookId: selectedBookRef.current?.id || selectedBookId || "",
+                bookTitle: selectedBookRef.current?.title || "",
+                bookAuthor: selectedBookRef.current?.author || "",
+              },
+              false
+            );
+            setSessionToast(
+              "Đã tạm dừng bộ đếm do không tương tác quá 3 phút (AFK). Bấm 'Tiếp tục' để đọc tiếp."
+            );
+            window.setTimeout(() => setSessionToast(null), 5500);
+            return;
+          }
+
+          // Qua nửa đêm theo giờ Việt Nam (UTC+7): tách sang mã phiên mới cho ngày mới
+          const currentDateKey = getVietnamDateKey(new Date(now));
+          if (currentDateKey !== sessionDateKeyRef.current) {
+            sessionDateKeyRef.current = currentDateKey;
+            sessionIdRef.current = generateReadingSessionId();
+            accumulatedMsRef.current = 0;
+            creditedMinutesRef.current = 0;
+            activeStartTimeRef.current = now;
+            elapsedSecondsRef.current = 0;
+            setElapsedSeconds(0);
+          }
+
           const startAnchor = activeStartTimeRef.current ?? now;
-          const totalElapsedMs = Math.max(
-            0,
-            accumulatedMsRef.current + Math.max(0, now - startAnchor)
+          const totalElapsedMs = Math.min(
+            MAX_READING_SECONDS * 1000,
+            Math.max(
+              0,
+              accumulatedMsRef.current +
+                activeSegmentMs(
+                  startAnchor,
+                  now,
+                  lastTickAtRef.current,
+                  lastInteractionAtRef.current
+                )
+            )
           );
-          const nextSec = Math.min(5400, Math.floor(totalElapsedMs / 1000));
+          const nextSec = Math.min(
+            MAX_READING_SECONDS,
+            Math.floor(totalElapsedMs / 1000)
+          );
           lastTickAtRef.current = now;
 
           if (nextSec !== elapsedSecondsRef.current) {
@@ -493,8 +571,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
             );
           }
 
-          // Trong lúc đang đọc: cứ mỗi 5 phút chưa đẩy Cloud -> gửi deltaMinutes = 5 lên Firestore và tăng creditedMinutesRef += 5
-          const completedWholeMinutes = Math.min(90, Math.floor(nextSec / 60));
+          // Đồng bộ theo từng phút hoàn thành lên máy chủ
+          const completedWholeMinutes = completedReadingMinutes(nextSec);
           const uncreditedMinutes = completedWholeMinutes - creditedMinutesRef.current;
           if (uncreditedMinutes >= CLOUD_SYNC_BATCH_MINUTES) {
             const deltaToPush =
@@ -538,6 +616,34 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
                 }
               });
             }
+          }
+
+          if (nextSec >= MAX_READING_SECONDS) {
+            accumulatedMsRef.current = MAX_READING_SECONDS * 1000;
+            activeStartTimeRef.current = null;
+            lastTickAtRef.current = null;
+            isManuallyPausedRef.current = true;
+            isPausedRef.current = true;
+            setIsPaused(true);
+            saveReadingTimerState(
+              {
+                sessionId: sessionIdRef.current,
+                isReading: true,
+                isPaused: true,
+                elapsedSeconds: MAX_READING_SECONDS,
+                accumulatedMs: MAX_READING_SECONDS * 1000,
+                lastTickAt: null,
+                sessionPages: sessionPagesRef.current,
+                bookId: selectedBookRef.current?.id || selectedBookId || "",
+                bookTitle: selectedBookRef.current?.title || "",
+                bookAuthor: selectedBookRef.current?.author || "",
+              },
+              false
+            );
+            setSessionToast(
+              "Phiên đọc đã đạt giới hạn tối đa 90 phút/phiên và đã được lưu!"
+            );
+            window.setTimeout(() => setSessionToast(null), 5500);
           }
         } finally {
           isIntervalTickingRef.current = false;
@@ -686,8 +792,10 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       sessionIdRef.current = generateReadingSessionId();
       creditedMinutesRef.current = 0;
     }
+    sessionDateKeyRef.current = getVietnamDateKey(new Date(now));
     activeStartTimeRef.current = now;
     lastTickAtRef.current = now;
+    lastInteractionAtRef.current = now;
     lastPeriodicSaveAtRef.current = now;
     lastAutoCheckpointAtRef.current = now;
     if (sessionStartMsRef.current === 0) {
@@ -697,6 +805,7 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     isCommittingSessionRef.current = false;
     isManuallyPausedRef.current = false;
     isAutoPausedByVisibilityRef.current = false;
+    isAutoPausedByAfkRef.current = false;
     isReadingRef.current = true;
     isPausedRef.current = false;
     isIntegratedReaderOpenRef.current = true;
@@ -967,17 +1076,20 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       const now = Date.now();
       activeStartTimeRef.current = now;
       lastTickAtRef.current = now;
+      lastInteractionAtRef.current = now;
       lastPeriodicSaveAtRef.current = now;
       if (sessionStartMsRef.current === 0) {
         sessionStartMsRef.current = now;
       }
       isManuallyPausedRef.current = false;
       isAutoPausedByVisibilityRef.current = false;
+      isAutoPausedByAfkRef.current = false;
       isPausedRef.current = false;
       setIsPaused(false);
       const exactSec = Math.floor(accumulatedMsRef.current / 1000);
       saveReadingTimerState(
         {
+          sessionId: sessionIdRef.current,
           isReading: true,
           isPaused: false,
           elapsedSeconds: exactSec,
@@ -996,12 +1108,24 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     } else {
       const now = Date.now();
       if (activeStartTimeRef.current !== null) {
-        accumulatedMsRef.current += Math.max(0, now - activeStartTimeRef.current);
+        accumulatedMsRef.current = Math.min(
+          MAX_READING_SECONDS * 1000,
+          accumulatedMsRef.current +
+            activeSegmentMs(
+              activeStartTimeRef.current,
+              now,
+              lastTickAtRef.current,
+              lastInteractionAtRef.current
+            )
+        );
       }
       activeStartTimeRef.current = null;
       lastTickAtRef.current = null;
       lastPeriodicSaveAtRef.current = now;
-      const exactSec = Math.floor(accumulatedMsRef.current / 1000);
+      const exactSec = Math.min(
+        MAX_READING_SECONDS,
+        Math.floor(accumulatedMsRef.current / 1000)
+      );
       elapsedSecondsRef.current = exactSec;
       isManuallyPausedRef.current = true;
       isAutoPausedByVisibilityRef.current = false;
@@ -1010,6 +1134,7 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       setIsPaused(true);
       saveReadingTimerState(
         {
+          sessionId: sessionIdRef.current,
           isReading: true,
           isPaused: true,
           elapsedSeconds: exactSec,
@@ -1317,20 +1442,16 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     }
   }, [baseMinutesToday, basePagesRead]);
 
-  // Live preview of minutes while timer is running
-  const liveRunningMinutes =
-    isReading && elapsedSeconds > 0 ? Math.max(1, Math.ceil(elapsedSeconds / 60)) : 0;
+  // Live preview of uncredited completed minutes while timer is running
+  const liveRunningMinutes = isReading
+    ? Math.max(0, completedReadingMinutes(elapsedSeconds) - creditedMinutesRef.current)
+    : 0;
 
   const minutesToday = baseMinutesToday + liveRunningMinutes;
   const minutesWeek = baseMinutesWeek + liveRunningMinutes;
   const pagesToday = basePagesToday;
   const pagesReadTotal = basePagesRead;
-  const streak = Math.max(
-    localRecoveredStreak,
-    minutesToday > 0 || pagesToday > 0 || localAddedSessions > 0 || isReading
-      ? Math.max(1, baseStreak)
-      : baseStreak
-  );
+  const streak = Math.max(localRecoveredStreak, baseStreak);
 
   const dailyGoalPct = Math.min(
     100,
