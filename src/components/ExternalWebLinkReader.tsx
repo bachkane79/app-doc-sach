@@ -1,5 +1,6 @@
 import {
   AfkPauseReason,
+  READING_IDLE_TIMEOUT_MS,
   activeSegmentMs,
   classifyAfkPauseReason,
   getAfkWarningRemainingSeconds,
@@ -59,7 +60,7 @@ export const EXTERNAL_WEB_SESSION_SYNC_EVENT =
 // Giới hạn trần tối đa 60 phút/lượt đối với sách dạng Link ngoài để tránh treo máy qua đêm
 export const MAX_SAFE_EXTERNAL_READING_MINUTES = 60;
 export const MAX_SAFE_EXTERNAL_READING_SECONDS = MAX_SAFE_EXTERNAL_READING_MINUTES * 60; // 3600 giây (60 phút)
-export const AFK_TIMEOUT_SECONDS = 180;
+export const AFK_TIMEOUT_SECONDS = Math.floor(READING_IDLE_TIMEOUT_MS / 1000);
 
 function writeExternalStartTimestampToSessionStorage(payload: {
   startTime: number;
@@ -1342,7 +1343,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>
-            Chế độ đọc Link ngoài (Flipbook / Web ngoài): Chỉ tính giờ khi đang đọc trong READ+; tự dừng khi rời tab hoặc không tương tác 3 phút •{" "}
+            Chế độ đọc Link ngoài (Flipbook / Web ngoài): Chỉ tính giờ khi đang đọc trong READ+; tự dừng khi rời tab hoặc không tương tác {Math.round(AFK_TIMEOUT_SECONDS / 60)} phút •{" "}
             {durationInfo.isUnderMinimumThreshold
               ? `Cần đọc thêm ${Math.max(0, 60 - elapsedSeconds)} giây để ghi nhận phút tiếp theo`
               : `Đã tích lũy: ${durationInfo.cappedMinutes} phút đọc thực tế (Tự động lưu Firestore)`}

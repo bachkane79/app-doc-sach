@@ -1,26 +1,30 @@
 import assert from 'node:assert/strict';
 import {
   READING_AFK_WARNING_LEAD_MS,
+  READING_IDLE_TIMEOUT_MS,
   activeSegmentMs,
   classifyAfkPauseReason,
   completedReadingMinutes,
   getAfkWarningRemainingSeconds,
 } from '../src/utils/activeReadingTime.ts';
+assert.equal(READING_IDLE_TIMEOUT_MS, 300_000);
 assert.equal(READING_AFK_WARNING_LEAD_MS, 30_000);
 assert.equal(activeSegmentMs(null, 10000, 9000, 0), 0);
 assert.equal(activeSegmentMs(0, 1000, 750, 0), 1000);
 assert.equal(activeSegmentMs(0, 3_600_000, 1000, 0), 3000);
-assert.equal(activeSegmentMs(0, 200_000, 199_750, 0), 180_000);
+assert.equal(activeSegmentMs(0, 200_000, 199_750, 0), 200_000);
+assert.equal(activeSegmentMs(0, 320_000, 319_750, 0), 300_000);
 assert.equal(activeSegmentMs(5000, 4000, 5000, 5000), 0);
 for (const [seconds, minutes] of [[0,0],[5,0],[59,0],[60,1],[119,1],[120,2],[5400,90],[99999,90],[NaN,0],[Infinity,0]]) {
   assert.equal(completedReadingMinutes(seconds), minutes);
 }
 assert.equal(getAfkWarningRemainingSeconds(0, 0), null);
-assert.equal(getAfkWarningRemainingSeconds(149_999, 0), null);
-assert.equal(getAfkWarningRemainingSeconds(150_000, 0), 30);
-assert.equal(getAfkWarningRemainingSeconds(165_000, 0), 15);
-assert.equal(getAfkWarningRemainingSeconds(179_100, 0), 1);
 assert.equal(getAfkWarningRemainingSeconds(180_000, 0), null);
+assert.equal(getAfkWarningRemainingSeconds(269_999, 0), null);
+assert.equal(getAfkWarningRemainingSeconds(270_000, 0), 30);
+assert.equal(getAfkWarningRemainingSeconds(285_000, 0), 15);
+assert.equal(getAfkWarningRemainingSeconds(299_100, 0), 1);
+assert.equal(getAfkWarningRemainingSeconds(300_000, 0), null);
 assert.equal(getAfkWarningRemainingSeconds(NaN, 0), null);
 assert.equal(classifyAfkPauseReason({ isHidden: true, isIdle: true, isSuspended: true }), 'visibility');
 assert.equal(classifyAfkPauseReason({ isHidden: false, isIdle: true, isSuspended: false }), 'idle');

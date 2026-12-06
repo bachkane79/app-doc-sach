@@ -1,5 +1,5 @@
 /** Credit only observed activity; a suspended tab must never catch up wall time. */
-export const READING_IDLE_TIMEOUT_MS = 180_000;
+export const READING_IDLE_TIMEOUT_MS = 300_000;
 export const READING_AFK_WARNING_LEAD_MS = 30_000;
 export const MAX_READING_SECONDS = 90 * 60;
 /** Minimum cumulative reading minutes on a Vietnam calendar day to earn a streak day. */

@@ -45,7 +45,7 @@ Chuyển cấu hình kết nối không tự di chuyển dữ liệu từ Cloud 
 
 ## Quy tắc thời gian đọc và kiểm tra trước triển khai
 
-Đồng hồ chờ thao tác Bắt đầu/Tiếp tục. Khi rời tab, khóa màn hình, trình duyệt ngủ hoặc không tương tác 3 phút, phiên tự tạm dừng; mở lại không cộng bù thời gian chờ. Chỉ phút đủ 60 giây được ghi nhận. Sách số và link ngoài gửi checkpoint mỗi phút; trang phân tích admin tải một lần khi mở, sau đó chỉ tải lại khi bấm Làm mới hoặc sau thao tác sửa dữ liệu.
+Đồng hồ chờ thao tác Bắt đầu/Tiếp tục. Khi rời tab, khóa màn hình, trình duyệt ngủ hoặc không tương tác 5 phút, phiên tự tạm dừng; mở lại không cộng bù thời gian chờ. Chỉ phút đủ 60 giây được ghi nhận. Sách số và link ngoài gửi checkpoint mỗi phút; trang phân tích admin tải một lần khi mở, sau đó chỉ tải lại khi bấm Làm mới hoặc sau thao tác sửa dữ liệu.
 
 Phiên sách giấy dùng số giây làm nguồn tính phút, cùng mã phiên cho lịch sử và tổng hồ sơ. Các lần gửi lại cùng mã phiên chỉ ghi phần tăng thêm. Hàng đợi cục bộ được giữ khi mất mạng và gửi lại khi tải dữ liệu tài khoản hoặc có mạng trở lại.
 

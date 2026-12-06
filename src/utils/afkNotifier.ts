@@ -1,4 +1,4 @@
-import type { AfkPauseReason } from "./activeReadingTime";
+import { READING_IDLE_TIMEOUT_MS, type AfkPauseReason } from "./activeReadingTime";
 import { VIETNAM_TIME_ZONE } from "./vietnamTime";
 
 /**
@@ -105,10 +105,11 @@ export function getAfkAlertCopy(reason: AfkPauseReason): {
         "Trình duyệt hoặc thiết bị vừa tạm ngưng hoạt động nên hệ thống không cộng thời gian treo máy. Hãy bấm Tiếp tục để đọc tiếp.",
     };
   }
+  const idleTimeoutMinutes = Math.round(READING_IDLE_TIMEOUT_MS / 60_000);
   return {
     title: "Phát hiện bạn đang AFK — Đã tạm dừng bộ đếm",
-    badge: "Không tương tác quá 3 phút",
+    badge: `Không tương tác quá ${idleTimeoutMinutes} phút`,
     description:
-      "Hệ thống chưa ghi nhận thao tác lật trang, cuộn hoặc tương tác trong 3 phút gần nhất nên đã tạm dừng đồng hồ để giữ số liệu chính xác.",
+      `Hệ thống chưa ghi nhận thao tác lật trang, cuộn hoặc tương tác trong ${idleTimeoutMinutes} phút gần nhất nên đã tạm dừng đồng hồ để giữ số liệu chính xác.`,
   };
 }

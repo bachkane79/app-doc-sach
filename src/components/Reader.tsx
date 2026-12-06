@@ -1,5 +1,6 @@
 import {
   AfkPauseReason,
+  READING_IDLE_TIMEOUT_MS,
   activeSegmentMs,
   classifyAfkPauseReason,
   getAfkWarningRemainingSeconds,
@@ -423,7 +424,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
 
     const MAX_READER_SESSION_MINUTES = 90;
     const MAX_READER_SESSION_SECONDS = MAX_READER_SESSION_MINUTES * 60; // 5400 giây (90 phút)
-    const READER_AFK_TIMEOUT_MS = 180 * 1000; // 3 phút (180 giây) không tương tác -> Tự động tạm dừng
+    const READER_AFK_TIMEOUT_MS = READING_IDLE_TIMEOUT_MS; // 5 phút (300 giây) không tương tác -> Tự động tạm dừng
 
     const sessionIdRef = useRef<string>(initialSessionId);
     const sessionDateKeyRef = useRef<string>(getVietnamDateKey());
@@ -675,7 +676,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       MAX_READER_SESSION_SECONDS,
     ]);
 
-    // Tự động tạm dừng (pause) ngay khi chuyển tab / khóa màn hình (visibilitychange) và theo dõi tương tác chống AFK 3 phút
+    // Tự động tạm dừng (pause) ngay khi chuyển tab / khóa màn hình (visibilitychange) và theo dõi tương tác chống AFK 5 phút
     useEffect(() => {
       const pauseForBackground = (sendBeaconOnHide = false) => {
         if (!isReadingRef.current) return;
@@ -780,7 +781,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     }, [MAX_READER_SESSION_SECONDS, syncCompletedMinutesToFirestore]);
 
     // Quản lý bộ đếm thời gian bằng mốc timestamp thực tế: elapsed = accumulatedTime + (Date.now() - startTime)
-    // Tự động tạm dừng khi AFK quá 3 phút, giới hạn tối đa 90 phút/phiên, và cứ mỗi 60 giây gửi lệnh increment(1) lên Firestore.
+    // Tự động tạm dừng khi AFK quá 5 phút, giới hạn tối đa 90 phút/phiên, và cứ mỗi 60 giây gửi lệnh increment(1) lên Firestore.
     useEffect(() => {
       if (timerIntervalRef.current) {
         clearInterval(timerIntervalRef.current);
@@ -838,7 +839,7 @@ export const Reader: React.FC<ReaderProps> = React.memo(
               return;
             }
 
-            // 2. Kiểm tra AFK 3 phút (180 giây không tương tác) -> Tự động tạm dừng để chống cộng phút ảo
+            // 2. Kiểm tra AFK 5 phút (300 giây không tương tác) -> Tự động tạm dừng để chống cộng phút ảo
             const isIdleAfk = now - lastInteractionAtRef.current >= READER_AFK_TIMEOUT_MS;
             const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
             if (isIdleAfk || isSuspendedGap) {
