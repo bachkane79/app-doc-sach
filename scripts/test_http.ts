@@ -32,6 +32,14 @@ try {
     id: `${uid}-smoke`, uid, dateIso: "2026-11-27", minutes: 3, pagesRead: 2,
   }, token);
   assert.equal(session.status, 200);
+  assert.equal((await request("/api/db/reading-sessions?all=true", undefined, token)).status, 403);
+  const scoped = await request("/api/db/reading-sessions?uid=unrelated-account&email=%25", undefined, token);
+  assert.equal(scoped.status, 200);
+  assert.ok(scoped.data.sessions.length > 0);
+  assert.ok(scoped.data.sessions.every((row: { uid: string }) => row.uid === uid));
+  assert.equal((await request("/api/db/reading-sessions", {
+    id: uid + "-foreign", uid: "unrelated-account", dateIso: "2026-11-27", minutes: 3,
+  }, token)).status, 403);
   assert.equal((await request(`/api/db/users/${uid}`, undefined, token)).data.user.totalMinutes, 3);
   await request("/api/db/reading-sessions", {
     id: `${uid}-smoke`, uid, dateIso: "2026-11-27", minutes: 3, pagesRead: 2,

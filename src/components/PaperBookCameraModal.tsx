@@ -3,7 +3,7 @@ import { activeSegmentMs, completedReadingMinutes, MAX_READING_SECONDS } from ".
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Book, PaperReadingSession, PaperVerificationQuestion } from "../types";
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
-import { sqlApiClient } from "../services/sqlApiClient";
+import { buildAuthHeaders, sqlApiClient } from "../services/sqlApiClient";
 import {
   Camera,
   X,
@@ -30,7 +30,7 @@ import {
   safeParseJson,
   fetchWithTimeout,
 } from "../utils/safeStorage";
-import { getVietnamDateKey } from "../utils/readingAnalytics";
+import { getVietnamDateKey, normalizeToVietnamDateIso } from "../utils/readingAnalytics";
 
 const PENDING_PAPER_SESSIONS_KEY = "readplus_pending_paper_sessions_v1";
 const PAPER_SESSIONS_STORAGE_KEY = "readplus_paper_reading_sessions_v1";
@@ -60,8 +60,8 @@ export async function syncPaperReadingSessionToCloud(
   safeSetItem(PENDING_PAPER_SESSIONS_KEY, JSON.stringify([
     ...pending.filter(item => item.id !== session.id), session,
   ]));
-  // 2. Đồng bộ lên Cloud SQL (/api/db/paper-sessions)
-  if (session.id) {
+  const readingDate = normalizeToVietnamDateIso(session.readingDate, undefined, "");
+  if (session.id && readingDate) {
     try {
       const sanitized: Record<string, any> = {
         id: String(session.id),
@@ -79,8 +79,8 @@ export async function syncPaperReadingSessionToCloud(
         sectionRead: String(session.sectionRead || ""),
         durationSeconds: Number(session.durationSeconds) || 0,
         durationMinutes: completedReadingMinutes(Number(session.durationSeconds) || 0),
-        completedAt: String(session.completedAt || new Date().toLocaleString("vi-VN")),
-        readingDate: String(session.readingDate || getVietnamDateKey()),
+        completedAt: String(session.completedAt || ""),
+        readingDate,
         q1Summary: String(session.q1Summary || ""),
         q2Detail: String(session.q2Detail || ""),
         q3Reflection: String(session.q3Reflection || ""),
@@ -107,6 +107,16 @@ export async function syncPaperReadingSessionToCloud(
   }
 }
 
+function paperSessionMatchesAccount(session: PaperReadingSession, identity?: { uid?: string; email?: string; cccdNumber?: string }): boolean {
+  const email = identity?.email?.trim().toLowerCase();
+  const cccd = identity?.cccdNumber?.replace(/\D/g, "");
+  return Boolean(
+    (identity?.uid && session.uid === identity.uid) ||
+    (email && session.studentEmail?.trim().toLowerCase() === email) ||
+    (cccd && session.cccdNumber?.replace(/\D/g, "") === cccd)
+  );
+}
+
 export async function fetchAllPaperReadingSessionsFromCloud(filter?: {
   isAdmin?: boolean;
   uid?: string;
@@ -122,10 +132,10 @@ export async function fetchAllPaperReadingSessionsFromCloud(filter?: {
 
   // Server API (legacy disk + Cloud SQL)
   try {
-    const res = await fetch(`/api/khkt/paper-sessions?_t=${Date.now()}`, {
-      cache: "no-store",
-    });
-    if (res.ok) {
+    const res = (filter?.isAdmin || filter?.uid || filter?.email) ? await fetch("/api/khkt/paper-sessions", {
+      cache: "no-store", headers: await buildAuthHeaders(),
+    }) : null;
+    if (res?.ok) {
       const data = await res.json();
       if (Array.isArray(data?.sessions)) {
         for (const item of data.sessions) {
@@ -162,8 +172,9 @@ export async function fetchAllPaperReadingSessionsFromCloud(filter?: {
   const merged = Array.from(byId.values()).sort(
     (a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0)
   );
+  if (filter?.isAdmin) return merged;
   savePaperReadingSessionsToStorage(merged);
-  return merged;
+  return merged.filter((item) => paperSessionMatchesAccount(item, filter));
 }
 
 export async function deletePaperReadingSessionEverywhere(sessionId: string): Promise<void> {
@@ -171,7 +182,7 @@ export async function deletePaperReadingSessionEverywhere(sessionId: string): Pr
   savePaperReadingSessionsToStorage(next);
   try {
     await fetch(`/api/khkt/paper-sessions/${encodeURIComponent(sessionId)}`, {
-      method: "DELETE",
+      method: "DELETE", headers: await buildAuthHeaders(),
     });
   } catch {}
   if (sessionId) {
@@ -398,25 +409,31 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     feedback: string;
   } | null>(null);
 
-  const [savedSessions, setSavedSessions] = useState<PaperReadingSession[]>(() =>
-    loadPaperReadingSessionsFromStorage()
-  );
+  const [storedSessions, setSavedSessions] = useState<PaperReadingSession[]>(loadPaperReadingSessionsFromStorage);
+  const savedSessions = storedSessions.filter((session) => paperSessionMatchesAccount(session, {
+    uid: propStudentUid, email: propStudentEmail, cccdNumber: propCccdNumber,
+  }));
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const flush = () => {
       const pending = safeParseJson<PaperReadingSession[]>(safeGetItem(PENDING_PAPER_SESSIONS_KEY), [], Array.isArray);
-      for (const item of pending) void syncPaperReadingSessionToCloud(item);
+      for (const item of pending) {
+        if (paperSessionMatchesAccount(item, { uid: propStudentUid, email: propStudentEmail, cccdNumber: propCccdNumber })) {
+          void syncPaperReadingSessionToCloud(item);
+        }
+      }
     };
     flush();
     window.addEventListener("online", flush);
     return () => window.removeEventListener("online", flush);
-  }, []);
+  }, [propStudentUid, propStudentEmail, propCccdNumber]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const videoChunksRef = useRef<Blob[]>([]);
+  const readingFinishedAtRef = useRef<number | null>(null);
   const activeStartTimestampRef = useRef<number | null>(null);
   const accumulatedSecondsRef = useRef<number>(0);
   const lastPaperTickRef = useRef<number | null>(null);
@@ -740,6 +757,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     lastPaperTickRef.current = Date.now();
     activeStartTimestampRef.current = Date.now();
     setElapsedSeconds(0);
+    readingFinishedAtRef.current = null;
     setSessionState("running");
     if (camStarted) {
       showToast("Đã bật Camera và bắt đầu tính thời gian đọc sách thực tế!");
@@ -924,6 +942,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     setSessionState("paused");
     stopCameraStream();
     setVerificationResult(null);
+    readingFinishedAtRef.current = Date.now();
     setWizardStep(3);
     showToast(
       "Đã ghi nhận thời gian! Hãy trả lời 3 câu hỏi xác minh dưới đây để hệ thống AI chấm điểm và cộng số phút đọc."
@@ -1107,7 +1126,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       new Date().toLocaleDateString("vi-VN") +
       " • " +
       new Date().toTimeString().slice(0, 5);
-    const todayIso = getVietnamDateKey();
+    const readingDate = getVietnamDateKey(readingFinishedAtRef.current ?? Date.now());
 
     const primaryImage =
       pageSnapshotDataUrl || (snapshots.length > 0 ? snapshots[0].dataUrl : undefined);
@@ -1132,7 +1151,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
       durationSeconds: finalSeconds,
       durationMinutes: finalMinutes,
       completedAt: nowFormatted,
-      readingDate: todayIso,
+      readingDate,
       pageSnapshotDataUrl: primaryImage,
       videoRecorded: Boolean(recordedVideoUrl),
       q1Summary: q1Summary.trim(),
@@ -1147,7 +1166,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     };
 
     const updatedList = [newSession, ...loadPaperReadingSessionsFromStorage().filter(s => s.id !== newSession.id)];
-    setSavedSessions([newSession, ...savedSessions]);
+    setSavedSessions(updatedList);
     savePaperReadingSessionsToStorage(updatedList);
     setSessionState("completed");
 
@@ -1163,7 +1182,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
   };
 
   const handleDeleteSavedSession = async (id: string) => {
-    const next = savedSessions.filter((s) => s.id !== id);
+    const next = storedSessions.filter((s) => s.id !== id);
     setSavedSessions(next);
     await deletePaperReadingSessionEverywhere(id);
   };

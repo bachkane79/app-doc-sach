@@ -124,9 +124,7 @@ const normalizeJournalDoc = (
     content: String(data.content || '').trim(),
     favoriteQuote: data.favoriteQuote ? String(data.favoriteQuote).trim() : '',
     mood,
-    dateKey: data.dateKey
-      ? getVietnamDateKey(data.dateKey)
-      : getVietnamDateKey(createdAt),
+    dateKey: getVietnamDateKey(data.dateKey, ''),
     createdAt,
     updatedAt,
     adminRead: Boolean(data.adminRead),

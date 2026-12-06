@@ -43,13 +43,13 @@ export async function resolveRequestUser(req: Request): Promise<AuthUser | null>
   try {
     const decodedToken = await adminAuth.verifyIdToken(token);
     const email = decodedToken.email ? decodedToken.email.toLowerCase().trim() : null;
-    const isVerifiedEmail = decodedToken.email_verified !== false;
+    const isVerifiedEmail = decodedToken.email_verified === true;
     const isAdmin = Boolean(
       decodedToken.admin === true || (isVerifiedEmail && isEmailAuthorizedAdmin(email))
     );
     return {
       uid: decodedToken.uid,
-      email,
+      email: isVerifiedEmail ? email : null,
       isAdmin,
       provider: "firebase",
     };

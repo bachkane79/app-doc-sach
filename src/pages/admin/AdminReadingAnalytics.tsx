@@ -21,6 +21,7 @@ import {
   scanAndRecoverHistoricalDataFromFirestore,
   buildSystemReadingChartSeries,
   getVietnamDateKey,
+  getReadingDayAudit,
   toSafeStr,
   ReaderAnalyticsProfile,
   SystemReadingAnalyticsSummary,
@@ -199,6 +200,8 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState<string>('');
   const [selectedTargetByRecord, setSelectedTargetByRecord] = useState<Record<string, string>>({});
   const [assigningRecordId, setAssigningRecordId] = useState<string | null>(null);
+  const [showReadingDayAudit, setShowReadingDayAudit] = useState(false);
+  const [readingAuditDate, setReadingAuditDate] = useState("");
   const [adminRestoreUid, setAdminRestoreUid] = useState<string>('');
   const [adminRestoreStreak, setAdminRestoreStreak] = useState<number>(0);
   const [adminRestoreMinutes, setAdminRestoreMinutes] = useState<number>(0);
@@ -1023,6 +1026,48 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
             title="Biểu đồ Thời gian đọc Toàn hệ thống"
             subtitle="Tổng hợp số phút đọc, số trang và số đầu sách của toàn bộ độc giả theo 7 ngày gần nhất và 4 tuần gần nhất"
           />
+          <details onToggle={(event) => setShowReadingDayAudit(event.currentTarget.open)} className="rounded-xl border border-stone-200 p-3 dark:border-stone-700">
+            <summary className="cursor-pointer font-semibold">Đối soát phút đọc theo ngày</summary>
+            {showReadingDayAudit && (() => {
+              const days = syncedSystemCharts.dailySeries7Days;
+              const selectedDay = days.some((day) => day.dateIso === readingAuditDate)
+                ? readingAuditDate : days.at(-1)?.dateIso || getVietnamDateKey();
+              const rows = getReadingDayAudit(readers, selectedDay);
+              return (
+                <div className="mt-3 space-y-3 overflow-x-auto">
+                  <label className="flex items-center gap-2 text-sm">
+                    Ngày đọc
+                    <select value={selectedDay} onChange={(event) => setReadingAuditDate(event.target.value)} className="rounded border border-stone-300 bg-transparent p-1">
+                      {days.map((day) => <option key={day.dateIso} value={day.dateIso}>{day.dateIso}</option>)}
+                    </select>
+                  </label>
+                  {!rows.length ? <p className="text-sm">Không có phút đọc được ghi nhận cho ngày này.</p> : (
+                    <table className="w-full text-left text-sm">
+                      <thead><tr><th>Độc giả và phiên đọc</th><th>Phút theo phiên</th><th>Phút trong hồ sơ</th><th>Phút lên biểu đồ</th></tr></thead>
+                      <tbody>{rows.map((row) => (
+                        <tr key={row.uid} className="border-t border-stone-200 align-top dark:border-stone-700">
+                          <td className="py-2 pr-4">
+                            <details>
+                              <summary>{row.name} · {row.sessions.length} phiên</summary>
+                              {row.sessions.length ? <ul className="pl-4">{row.sessions.map((session) => (
+                                <li key={session.id}>{session.bookTitle} · {session.minutes} phút · {session.source} · {session.id}</li>
+                              ))}</ul> : <p>Chỉ có lịch sử theo ngày trong hồ sơ.</p>}
+                            </details>
+                          </td>
+                          <td>{row.sessionMinutes}</td><td>{row.historyMinutes}</td><td>{row.minutes}</td>
+                        </tr>
+                      ))}</tbody>
+                      <tfoot><tr className="border-t font-semibold"><td>Tổng</td>
+                        <td>{rows.reduce((sum, row) => sum + row.sessionMinutes, 0)}</td>
+                        <td>{rows.reduce((sum, row) => sum + row.historyMinutes, 0)}</td>
+                        <td>{rows.reduce((sum, row) => sum + row.minutes, 0)}</td>
+                      </tr></tfoot>
+                    </table>
+                  )}
+                </div>
+              );
+            })()}
+          </details>
         </div>
       )}
 

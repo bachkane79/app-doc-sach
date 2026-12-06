@@ -329,7 +329,7 @@ export async function lookupUsers(params: {
     const cccd = cleanStr(params.cccdNumber, 40).replace(/\D/g, "");
 
     if (uid) conditions.push(eq(users.uid, uid));
-    if (email) conditions.push(ilike(users.email, email));
+    if (email) conditions.push(sql`lower(${users.email}) = lower(${email})`);
     if (cccd) conditions.push(eq(users.cccdNumber, cccd));
 
     if (conditions.length === 0) return [];
@@ -351,6 +351,10 @@ export async function upsertUserProfile(
 ): Promise<Record<string, unknown>> {
   try {
     return await db.transaction(async (tx) => {
+      const creditSessionId = cleanStr(payload.creditSessionId, 160);
+      if (creditSessionId) {
+        await tx.execute(sql `select pg_advisory_xact_lock(hashtextextended(${"readplus:session:" + creditSessionId}, 0))`);
+      }
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`readplus:user:${uid}`}, 0))`);
       const existingRows = await tx.select().from(users).where(eq(users.uid, uid)).limit(1);
       const existing = existingRows[0];
@@ -372,8 +376,7 @@ export async function upsertUserProfile(
       // The server persists cumulative credit per session in the existing session
       // row, in the same transaction as the profile increment. Retries after a
       // lost response/reload cannot apply the same contribution a second time.
-      const creditSessionId = cleanStr(payload.creditSessionId, 160);
-      const deltaDateKey = cleanStr(payload.deltaDateKey, 20);
+      let deltaDateKey = cleanStr(payload.deltaDateKey, 20);
       const hasSessionCredit = Boolean(creditSessionId &&
         Number.isFinite(Number(payload.sessionTotalMinutes)) &&
         /^\d{4}-\d{2}-\d{2}$/.test(deltaDateKey));
@@ -383,6 +386,7 @@ export async function upsertUserProfile(
       if (creditSession && creditSession.uid !== uid) {
         throw new Error("Mã phiên đọc đã thuộc tài khoản khác.");
       }
+      if (creditSession?.dateIso) deltaDateKey = creditSession.dateIso;
       const credit = hasSessionCredit ? sessionCreditDelta({
         minutes: cleanInt(payload.sessionTotalMinutes, 0, 720),
         pages: cleanInt(payload.sessionTotalPages, 0, 2000),
@@ -446,7 +450,7 @@ export async function upsertUserProfile(
         payload.readingStreak, payload.currentStreak, payload.streak,
         incomingStats.readingStreak, incomingStats.currentStreak, incomingStats.streak,
       ].some((value) => value !== undefined && value !== null);
-      const nextReadingStreak = resolveProfileStreak({
+      const storedStreak = resolveProfileStreak({
         previous: existing?.readingStreak ?? 0,
         previousDate: existing?.lastReadDate || "",
         incoming: incomingStreak,
@@ -454,6 +458,27 @@ export async function upsertUserProfile(
         hasIncoming: hasIncomingStreak,
         forceExact: Boolean(options.isAdmin && payload.forceExactStats),
       });
+
+      let nextReadingStreak = storedStreak;
+      if (credit && deltaMinutes > 0 && !hasIncomingStreak) {
+        const latest = Object.keys(mergedDaily).sort().pop() || deltaDateKey;
+        const day = new Date(latest + "T00:00:00Z");
+        let consecutive = 0;
+        while (Number.isFinite(day.getTime()) && mergedDaily[day.toISOString().slice(0, 10)] > 0) {
+          consecutive++;
+          day.setUTCDate(day.getUTCDate() - 1);
+        }
+        const previousDate = existing?.lastReadDate || "";
+        const yesterday = new Date(latest + "T00:00:00Z");
+        yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+        if (latest > previousDate && deltaDateKey === latest) {
+          const continuing = Number.isFinite(yesterday.getTime()) &&
+            previousDate === yesterday.toISOString().slice(0, 10);
+          nextReadingStreak = Math.max(consecutive, continuing ? storedStreak + 1 : 1);
+        } else {
+          nextReadingStreak = Math.max(consecutive, storedStreak);
+        }
+      }
 
       const nextLongestStreak =
         options.isAdmin && payload.forceExactStats
@@ -656,7 +681,7 @@ export async function listReadingSessions(filters: {
     const conditions = [];
     if (filters.uid) conditions.push(eq(readingSessions.uid, cleanStr(filters.uid, 160)));
     if (filters.email)
-      conditions.push(ilike(readingSessions.userEmail, cleanStr(filters.email, 200)));
+      conditions.push(sql`lower(${readingSessions.userEmail}) = lower(${cleanStr(filters.email, 200)})`);
     if (filters.cccdNumber)
       conditions.push(
         eq(readingSessions.cccdNumber, cleanStr(filters.cccdNumber, 40).replace(/\D/g, ""))
@@ -674,7 +699,8 @@ export async function listReadingSessions(filters: {
 }
 
 export async function upsertReadingSession(
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  preserveReadingDate = false
 ): Promise<Record<string, unknown>> {
   try {
     const id =
@@ -683,7 +709,7 @@ export async function upsertReadingSession(
     const now = new Date();
     const minutes = cleanInt(payload.minutes, 0, 720);
     const pagesRead = cleanInt(payload.pagesRead, 0, 2000);
-    const timestampMs = cleanInt(payload.timestamp ?? payload.timestampMs ?? Date.now(), 0, 9_999_999_999_999);
+    const timestampMs = cleanInt(payload.timestamp ?? payload.timestampMs ?? 0, 0, 9_999_999_999_999);
     const safeSessionPayload = { ...payload };
     delete safeSessionPayload._profileCredit;
     const values = {
@@ -711,8 +737,12 @@ export async function upsertReadingSession(
       .values({ ...values, createdAt: now })
       .onConflictDoUpdate({
         target: readingSessions.id,
+        ...(preserveReadingDate ? { setWhere: eq(readingSessions.uid, values.uid) } : {}),
         set: {
           ...values,
+          ...(preserveReadingDate ? {
+            dateIso: sql`coalesce(nullif(${readingSessions.dateIso}, ''), ${values.dateIso})`,
+          } : {}),
           rawPayload: sql`${readingSessions.rawPayload} || ${JSON.stringify(safeSessionPayload)}::jsonb`,
           minutes: sql`greatest(${readingSessions.minutes}, ${minutes})`,
           pagesRead: sql`greatest(${readingSessions.pagesRead}, ${pagesRead})`,
@@ -721,6 +751,7 @@ export async function upsertReadingSession(
       })
       .returning();
 
+    if (!saved) throw new Error("Phiên đọc đã thuộc tài khoản khác.");
     return serializeReadingSessionRow(saved);
   } catch (error) {
     throw new Error("Không thể lưu phiên đọc.", { cause: error });
@@ -731,7 +762,9 @@ export async function saveReadingCheckpoint(payload: Record<string, unknown>): P
   const uid = cleanStr(payload.uid ?? payload.userId, 160);
   const id = cleanStr(payload.id, 160);
   const date = cleanStr(payload.dateIso, 20);
-  if (!uid || !id || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+  const calendarDate = new Date(date + "T00:00:00Z");
+  if (!uid || !id || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== date) {
     throw new Error("Thiếu tài khoản, mã phiên hoặc ngày đọc hợp lệ.");
   }
   const minutes = payload.elapsedSeconds !== undefined
@@ -746,7 +779,7 @@ export async function saveReadingCheckpoint(payload: Record<string, unknown>): P
     cccdNumber: payload.cccdNumber, className: payload.studentClass,
     bookId: payload.bookId, bookTitle: payload.bookTitle, author: payload.author,
   }, { isAdmin: false });
-  return upsertReadingSession({ ...payload, id, uid, minutes, pagesRead: pages });
+  return upsertReadingSession({ ...payload, id, uid, minutes, pagesRead: pages }, true);
 }
 
 export async function deleteReadingSession(id: string): Promise<void> {
@@ -774,7 +807,7 @@ export async function listPaperSessions(filters: {
     const conditions = [];
     if (filters.uid) conditions.push(eq(paperReadingSessions.uid, cleanStr(filters.uid, 160)));
     if (filters.email)
-      conditions.push(ilike(paperReadingSessions.studentEmail, cleanStr(filters.email, 200)));
+      conditions.push(sql`lower(${paperReadingSessions.studentEmail}) = lower(${cleanStr(filters.email, 200)})`);
     if (filters.cccdNumber)
       conditions.push(
         eq(paperReadingSessions.cccdNumber, cleanStr(filters.cccdNumber, 40).replace(/\D/g, ""))
@@ -792,7 +825,8 @@ export async function listPaperSessions(filters: {
 }
 
 export async function upsertPaperSession(
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  preserveOwner = false
 ): Promise<Record<string, unknown>> {
   try {
     const id =
@@ -834,6 +868,7 @@ export async function upsertPaperSession(
       .values({ ...values, createdAt: now })
       .onConflictDoUpdate({
         target: paperReadingSessions.id,
+        ...(preserveOwner ? { setWhere: eq(paperReadingSessions.uid, values.uid) } : {}),
         set: {
           ...values,
           durationSeconds: sql`greatest(${paperReadingSessions.durationSeconds}, ${durationSeconds})`,
@@ -843,6 +878,7 @@ export async function upsertPaperSession(
       })
       .returning();
 
+    if (!saved) throw new Error("Bản ghi đã thuộc tài khoản khác.");
     return serializePaperSessionRow(saved);
   } catch (error) {
     throw new Error("Không thể lưu phiên đọc sách giấy.", { cause: error });
@@ -875,7 +911,7 @@ export async function listReadingJournals(filters: {
     if (filters.userId)
       conditions.push(eq(readingJournals.userId, cleanStr(filters.userId, 160)));
     if (filters.email)
-      conditions.push(ilike(readingJournals.userEmail, cleanStr(filters.email, 200)));
+      conditions.push(sql`lower(${readingJournals.userEmail}) = lower(${cleanStr(filters.email, 200)})`);
     if (filters.cccdNumber)
       conditions.push(
         eq(readingJournals.cccdNumber, cleanStr(filters.cccdNumber, 40).replace(/\D/g, ""))
@@ -893,7 +929,8 @@ export async function listReadingJournals(filters: {
 }
 
 export async function upsertReadingJournal(
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  preserveOwner = false
 ): Promise<Record<string, unknown>> {
   try {
     const id =
@@ -925,10 +962,12 @@ export async function upsertReadingJournal(
       .values({ ...values, createdAt: now })
       .onConflictDoUpdate({
         target: readingJournals.id,
+        ...(preserveOwner ? { setWhere: eq(readingJournals.userId, values.userId) } : {}),
         set: values,
       })
       .returning();
 
+    if (!saved) throw new Error("Bản ghi đã thuộc tài khoản khác.");
     return serializeJournalRow(saved);
   } catch (error) {
     throw new Error("Không thể lưu nhật ký đọc sách.", { cause: error });
@@ -1037,7 +1076,8 @@ export async function listRegistrations(filters?: {
 }
 
 export async function upsertRegistration(
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  insertOnly = false
 ): Promise<Record<string, unknown>> {
   try {
     const cccd = cleanStr(payload.cccdNumber, 40).replace(/\D/g, "");
@@ -1059,14 +1099,11 @@ export async function upsertRegistration(
       updatedAt: now,
     };
 
-    const [saved] = await db
-      .insert(khktRegistrations)
-      .values({ ...values, createdAt: now })
-      .onConflictDoUpdate({
-        target: khktRegistrations.id,
-        set: values,
-      })
-      .returning();
+    const insert = db.insert(khktRegistrations).values({ ...values, createdAt: now });
+    const [saved] = await (insertOnly ? insert.onConflictDoNothing() : insert.onConflictDoUpdate({
+      target: khktRegistrations.id, set: values,
+    })).returning();
+    if (!saved) throw new Error("Đăng ký đã tồn tại.");
 
     return serializeRegistrationRow(saved);
   } catch (error) {

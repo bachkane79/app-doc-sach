@@ -31,3 +31,14 @@ assert.equal(context.nextState, 'paused');
 assert.equal(context.activeStartTimestampRef.current, null);
 assert.equal(context.nextStep, undefined);
 console.log('PASS: paper finish below one minute pauses safely and cannot claim credit.');
+
+// A verification submitted after midnight retains the date captured by Finish.
+const finishedAt = Date.parse("2026-12-04T23:59:55+07:00");
+const submittedAt = Date.parse("2026-12-05T00:05:00+07:00");
+const sessionDateLine = paperSource.match(/const readingDate = getVietnamDateKey\(readingFinishedAtRef[^\n]+/)[0];
+const dateContext = vm.createContext({
+  readingFinishedAtRef: { current: finishedAt }, Date: { now: () => submittedAt },
+  getVietnamDateKey: value => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).format(value),
+});
+assert.equal(vm.runInContext(sessionDateLine + "\nreadingDate", dateContext), "2026-12-04");
+console.log("PASS: delayed verification keeps the reading finish date.");

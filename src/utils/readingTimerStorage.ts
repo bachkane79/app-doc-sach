@@ -347,6 +347,13 @@ export function loadUserBookProgressMap(
  * - Hỗ trợ gửi ngay qua `navigator.sendBeacon` khi người dùng thoát ngang (`pagehide` / `visibilitychange`)
  *   đồng thời xếp vào hàng đợi `localStorage` để tự động đồng bộ lại lên server ở lần mở tiếp theo.
  */
+export function getStoredReadingSessionDate(userId: string, sessionId: string): string {
+  const key = getPerUserHistoryKey(normalizeAccountStorageId(userId));
+  const history = safeParseJson<{ id?: string; sessionId?: string; dateIso?: string }[]>(safeGetItem(key), [], Array.isArray);
+  const date = history.find((item) => item && (item.id === sessionId || item.sessionId === sessionId))?.dateIso;
+  return date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "";
+}
+
 export function upsertReadingSessionById(params: {
   sessionId: string;
   userId?: string;
@@ -377,7 +384,6 @@ export function upsertReadingSessionById(params: {
     params.userId || getCurrentActiveAccountStorageId()
   );
   const rawUid = String(params.userId || effectiveUser || "guest").trim();
-  const dateStr = params.dateStr || getLocalTodayDateStr();
   // Sanity cap per single session/save: max 90 minutes, strictly completed 60-second minutes (Math.floor)
   const minutesToCredit = Math.min(90, Math.floor(sec / 60));
   if (minutesToCredit <= 0) return null;
@@ -392,6 +398,7 @@ export function upsertReadingSessionById(params: {
     params.sessionId || `rs-${effectiveUser}-${Date.now()}`
   ).trim();
   const now = Date.now();
+  const dateStr = getStoredReadingSessionDate(effectiveUser, sessionId) || params.dateStr || getLocalTodayDateStr();
 
   const prevCredited = getCreditedMinutesForSession(sessionId);
   const rawDeltaMinutes = Math.max(0, minutesToCredit - prevCredited.creditedMinutes);
@@ -1280,7 +1287,7 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
         const resolvedUid = String(s.uid || extractedUser || "").trim();
         const normUid = normalizeAccountStorageId(resolvedUid);
         if (!resolvedUid || normUid === "guest") continue;
-        const dIso = String(s.dateIso || s.readingDate || todayStr).slice(0, 10);
+        const dIso = String(s.dateIso || s.readingDate || "").slice(0, 10);
         const cleanBook = String(s.bookTitle || "Sách đọc trên READ+").trim();
         const sId = String(
           s.id ||
@@ -1298,7 +1305,7 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
             studentClass: s.studentClass || "",
             dateIso: dIso,
             displayDate: dIso.split("-").reverse().join("/"),
-            timestampMs: s.timestampMs || s.savedAt || Date.now(),
+            timestampMs: s.timestampMs || s.savedAt || 0,
             bookId: s.bookId || "",
             bookTitle: cleanBook,
             author: s.author || s.bookAuthor || "Thư viện READ+",
@@ -1664,7 +1671,7 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
 
       const m = Math.max(0, Math.round(Number(s.minutes) || 0));
       const p = Math.max(0, Math.round(Number(s.pagesRead) || 0));
-      const dIso = String(s.dateIso || todayStr).slice(0, 10);
+      const dIso = String(s.dateIso || "").slice(0, 10);
       if (m > 0 && m < 300) {
         sessionMinsTotal += m;
         if (dIso === todayStr) {

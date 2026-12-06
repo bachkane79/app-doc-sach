@@ -492,6 +492,10 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
       return;
     }
 
+    if (!rjDateKey) {
+      setRjError("Vui lòng chọn ngày đọc trước khi lưu nhật ký.");
+      return;
+    }
     setIsSavingRj(true);
     try {
       const saved = await saveStudentReadingJournal({
@@ -505,7 +509,7 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
         content: cleanContent,
         favoriteQuote: rjFavoriteQuote.trim(),
         mood: rjMood,
-        dateKey: rjDateKey || getVietnamDateKey(),
+        dateKey: rjDateKey,
       });
 
       setCloudJournals((prev) =>
@@ -537,7 +541,7 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
 
   const handleStartEditCloudJournal = (docItem: ReadingJournalDoc) => {
     setEditingJournalId(docItem.id);
-    setRjDateKey(docItem.dateKey || getVietnamDateKey());
+    setRjDateKey(docItem.dateKey || "");
     setRjBookTitle(docItem.bookTitle);
     const inCatalog = availableBooks.some(
       (b) => b.title.toLowerCase() === docItem.bookTitle.toLowerCase()

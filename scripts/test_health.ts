@@ -30,8 +30,28 @@ try {
     assert.equal(typeof health.aiConfigured, "boolean");
   }
   assert.equal((await fetch(`${base}/api/health`, { method: "HEAD" })).status, 200);
+  const privateRoutes = [
+    ["GET", "/api/db/users/another-account", 401],
+    ["POST", "/api/db/users/lookup", 401],
+    ["GET", "/api/db/reading-sessions?uid=another-account", 401],
+    ["POST", "/api/db/reading-sessions", 401],
+    ["GET", "/api/db/paper-sessions?uid=another-account", 401],
+    ["POST", "/api/db/paper-sessions", 401],
+    ["GET", "/api/db/reading-journals?uid=another-account", 401],
+    ["POST", "/api/db/reading-journals", 401],
+    ["DELETE", "/api/db/reading-journals/another-journal", 401],
+    ["GET", "/api/db/reading-progress/another-account", 401],
+    ["GET", "/api/db/registrations?cccdNumber=123", 401],
+    ["GET", "/api/khkt/registrations", 401],
+    ["GET", "/api/khkt/reading-sessions", 403],
+    ["GET", "/api/khkt/paper-sessions", 401],
+    ["POST", "/api/khkt/reading-sessions/clean-recalculate", 403],
+  ] as const;
+  for (const [method, path, status] of privateRoutes) {
+    assert.equal((await fetch(base + path, { method })).status, status, path);
+  }
   assert.equal(databaseAttempts, 0);
-  console.log("PASS: cold start and repeated GET/HEAD health probes work with zero database access.");
+  console.log("PASS: health probes and anonymous access rejection work with zero database access.");
 } finally {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   await pool.end();

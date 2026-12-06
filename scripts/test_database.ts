@@ -31,6 +31,13 @@ try {
   assert.equal((await getUserByUid(uid))?.totalMinutes, 23);
   await saveReadingCheckpoint({ id: `${sid}-checkpoint`, uid, dateIso: day, minutes: 5, pagesRead: 5 });
   assert.equal((await getUserByUid(uid))?.totalMinutes, 23);
+  await assert.rejects(saveReadingCheckpoint({ id: sid + "-invalid", uid, dateIso: "2026-02-30", minutes: 6 }));
+  const secondDay = "2026-11-28";
+  await saveReadingCheckpoint({ id: sid + "-checkpoint", uid, dateIso: secondDay, minutes: 6, pagesRead: 6 });
+  const retried = await getUserByUid(uid);
+  assert.equal(retried?.totalMinutes, 24);
+  assert.equal((retried?.dailyHistory as Record<string, number>)[day], 24);
+  assert.equal((retried?.dailyHistory as Record<string, number>)[secondDay], undefined);
   const paper = await upsertPaperSession({ id: `${sid}-paper`, uid, readingDate: day,
     durationSeconds: 119, durationMinutes: 99, verificationPassed: true });
   assert.equal(paper.durationMinutes, 1);

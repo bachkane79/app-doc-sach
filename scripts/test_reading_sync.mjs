@@ -129,3 +129,34 @@ assert.equal(rows.get('same-session').minutes, 12);
 assert.equal(rows.get('same-session').pagesRead, 12);
 assert.equal(rows.get('same-session').timestampMs, 12);
 console.log('PASS: SQL session upsert is monotonic under retries and out-of-order checkpoints (query mock).');
+
+// Use the production chart aggregation to verify that missing dates and
+// unrelated lifetime totals cannot create daily points or synthetic sessions.
+const analyticsSource = source("../src/utils/readingAnalytics.ts");
+const chartHelpers = analyticsSource.slice(
+  analyticsSource.indexOf("function buildNormalizedDailyHistoryMap("),
+  analyticsSource.indexOf("export function buildContinuous7DaysSeries("),
+);
+const auditSource = analyticsSource.slice(
+  analyticsSource.indexOf("export function getReadingDayAudit("),
+  analyticsSource.indexOf("export function buildSystemReadingChartSeries("),
+).replace("export function", "function");
+const chart = evaluate(chartHelpers + auditSource, {
+  toSafeStr: (value) => String(value ?? ""),
+  normalizeToVietnamDateIso: (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") ? value : "",
+  sanitizeDailyHistoryMinutes: (value) => Number(value) || 0,
+  sanitizeSessionMinutes: (value) => Number(value) || 0,
+  sanitizeSessionPages: (value) => Number(value) || 0,
+});
+const targetDay = "2026-12-06";
+const auditRows = chart.getReadingDayAudit([
+  { uid: "a", name: "a", currentStreak: 15, totalMinutes: 920, rawSessions: [{ minutes: 90 }], dailyHistory: { unknown: 830 } },
+  { uid: "b", name: "b", rawSessions: [{ dateIso: targetDay, minutes: 53 }], dailyHistory: { [targetDay]: 53 } },
+  { uid: "c", name: "c", dailyHistory: { [targetDay]: 18 } },
+], targetDay);
+assert.equal(auditRows.length, 2);
+assert.equal(auditRows[0].minutes, 53);
+assert.equal(auditRows[0].sessions.length, 1);
+assert.equal(auditRows[1].minutes, 18);
+assert.equal(auditRows[1].sessions.length, 0);
+console.log("PASS: undated data cannot inflate today, and dated profile history does not fabricate sessions.");

@@ -8,7 +8,7 @@ import {
   ReadingStats,
   StudentExperimentRegistration,
 } from '../types';
-import { sqlApiClient, SqlAdminSnapshot } from '../services/sqlApiClient';
+import { buildAuthHeaders, sqlApiClient, SqlAdminSnapshot } from '../services/sqlApiClient';
 import {
   safeGetItem,
   safeSetItem,
@@ -848,7 +848,9 @@ export function getVietnamDateKey(input?: any, fallbackIso?: string): string {
   };
 
   const defaultIso =
-    fallbackIso && /^\d{4}-\d{2}-\d{2}$/.test(fallbackIso)
+    fallbackIso === ''
+      ? ''
+      : fallbackIso && /^\d{4}-\d{2}-\d{2}$/.test(fallbackIso)
       ? fallbackIso
       : formatDateInVietnamTz(new Date());
 
@@ -1211,7 +1213,8 @@ export function normalizeToVietnamDateIso(
   const isValidYmd = (val: string): boolean => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
     const [y, m, d] = val.split('-').map(Number);
-    return y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31;
+    return y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 &&
+      d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
   };
 
   const tryConvertTimestamp = (ts: unknown): string => {
@@ -1639,8 +1642,7 @@ function isMeaningfulBookTitle(title: unknown): boolean {
 function computeSingleDayAggregateForUser(
   dateIso: string,
   sessionsByDate: Map<string, NormalizedReadingSession[]>,
-  normalizedDailyHistory: Record<string, number>,
-  seedPrefix = ''
+  normalizedDailyHistory: Record<string, number>
 ): {
   minutes: number;
   sessionsCount: number;
@@ -1656,19 +1658,13 @@ function computeSingleDayAggregateForUser(
   );
   const historyMinutesInDay = sanitizeDailyHistoryMinutes(normalizedDailyHistory[dateIso] || 0);
   const minutes = Math.max(sessionMinutesInDay, historyMinutesInDay);
-  const sessionsCount =
-    daySessions.length > 0 ? daySessions.length : historyMinutesInDay > 0 ? 1 : 0;
+  const sessionsCount = daySessions.length;
 
   const sessionPages = daySessions.reduce(
     (sum, s) => sum + sanitizeSessionPages(s.pagesRead, sanitizeSessionMinutes(s.minutes)),
     0
   );
-  const pages =
-    sessionPages > 0
-      ? sessionPages
-      : minutes > 0
-      ? sanitizeSessionPages(0, minutes, `${seedPrefix}${dateIso}`)
-      : 0;
+  const pages = sessionPages;
 
   const bookTitles = Array.from(
     new Set(
@@ -1803,8 +1799,21 @@ export function buildContinuous4WeeksSeries(
  * - `historyMinutesInDay` = số phút của ngày đó trong `mergedDailyHistory[dateIso]`
  *   (đã gộp `users.dailyHistory` & `readingStats.readingHistoryByDate`).
  * - Phút đóng góp = `Math.max(sessionMinutesInDay, historyMinutesInDay)`.
- * - Lượt đọc đóng góp = số phiên hợp lệ trong ngày; nếu số phiên = 0 nhưng `historyMinutesInDay > 0` thì tính tối thiểu 1 lượt.
+ * - Lượt đọc đóng góp = số phiên hợp lệ trong ngày.
  */
+export function getReadingDayAudit(profiles: ReaderAnalyticsProfile[], dateIso: string) {
+  return profiles.flatMap((profile) => {
+    const sessionsByDate = groupSessionsByVietnamDate(profile.rawSessions || []);
+    const history = buildNormalizedDailyHistoryMap(profile.dailyHistory);
+    const aggregate = computeSingleDayAggregateForUser(dateIso, sessionsByDate, history);
+    const sessions = sessionsByDate.get(dateIso) || [];
+    const sessionMinutes = sessions.reduce((total, session) => total + sanitizeSessionMinutes(session.minutes), 0);
+    const historyMinutes = sanitizeDailyHistoryMinutes(history[dateIso] || 0);
+    if (!aggregate.minutes && !sessions.length) return [];
+    return [{ uid: profile.uid, name: profile.name, minutes: aggregate.minutes, sessionMinutes, historyMinutes, sessions }];
+  });
+}
+
 export function buildSystemReadingChartSeries(
   readerProfiles: ReaderAnalyticsProfile[],
   referenceDate: Date = new Date()
@@ -1816,7 +1825,6 @@ export function buildSystemReadingChartSeries(
   totalPages7Days: number;
 } {
   const baseDateIso = getVietnamDateKey(referenceDate);
-  const yesterdayIso = shiftVietnamDateKey(baseDateIso, -1);
   const safeProfiles = Array.isArray(readerProfiles) ? readerProfiles : [];
 
   // Chuẩn bị chỉ mục sessions + dailyHistory đã chuẩn hóa cho từng học sinh
@@ -1824,45 +1832,7 @@ export function buildSystemReadingChartSeries(
     const sessionsByDate = groupSessionsByVietnamDate(profile?.rawSessions || []);
     const normalizedHistory = buildNormalizedDailyHistoryMap(profile?.dailyHistory);
 
-    // Đảm bảo phút hôm nay của học sinh không bị bỏ sót khỏi ngày hôm nay
-    const minutesToday = sanitizeDailyHistoryMinutes(profile?.minutesToday || 0);
-    if (minutesToday > 0) {
-      normalizedHistory[baseDateIso] = Math.max(normalizedHistory[baseDateIso] || 0, minutesToday);
-    }
-
-    // Đảm bảo học sinh có chuỗi đang chạy hôm nay/hôm qua thì phút của học sinh đó luôn xuất hiện trên cột ngày tương ứng
-    const activeStreak = Math.max(
-      0,
-      Number(profile?.currentStreak) || 0,
-      Number(profile?.streakDays) || 0
-    );
-    const totalMins = Math.max(0, Number(profile?.totalMinutes) || 0);
-    if (activeStreak > 0 && totalMins > 0) {
-      const todayHasData =
-        (normalizedHistory[baseDateIso] || 0) > 0 ||
-        (sessionsByDate.get(baseDateIso)?.length || 0) > 0;
-      const yesterdayHasData =
-        (normalizedHistory[yesterdayIso] || 0) > 0 ||
-        (sessionsByDate.get(yesterdayIso)?.length || 0) > 0;
-
-      if (!todayHasData && !yesterdayHasData) {
-        const lastIso = normalizeToVietnamDateIso(profile?.lastActiveIso, undefined, '');
-        const targetDay =
-          lastIso === baseDateIso || lastIso === yesterdayIso
-            ? lastIso
-            : minutesToday > 0
-            ? baseDateIso
-            : yesterdayIso;
-        const fallbackDayMins = Math.max(
-          1,
-          Math.min(totalMins, minutesToday > 0 && targetDay === baseDateIso ? minutesToday : Math.min(15, totalMins))
-        );
-        normalizedHistory[targetDay] = Math.max(normalizedHistory[targetDay] || 0, fallbackDayMins);
-      }
-    }
-
     return {
-      uid: toSafeStr(profile?.uid) || 'reader',
       sessionsByDate,
       normalizedHistory,
     };
@@ -1888,14 +1858,12 @@ export function buildSystemReadingChartSeries(
     let totalSessions = 0;
     let totalPages = 0;
     const bookTitlesSet = new Set<string>();
-    let fallbackReaderBooks = 0;
 
     for (const student of indexedProfiles) {
       const contrib = computeSingleDayAggregateForUser(
         dateIso,
         student.sessionsByDate,
-        student.normalizedHistory,
-        `${student.uid}-`
+        student.normalizedHistory
       );
       if (contrib.minutes <= 0 && contrib.sessionsCount <= 0) continue;
 
@@ -1904,18 +1872,15 @@ export function buildSystemReadingChartSeries(
       totalPages += contrib.pages;
       if (contrib.bookTitles.length > 0) {
         contrib.bookTitles.forEach((t) => bookTitlesSet.add(t));
-      } else if (contrib.minutes > 0) {
-        fallbackReaderBooks += 1;
       }
     }
 
     const bookTitles = Array.from(bookTitlesSet);
-    const booksCount = bookTitles.length + (bookTitles.length === 0 ? fallbackReaderBooks : 0);
     const computed = {
       minutes: totalMinutes,
       sessions: totalSessions,
       pages: totalPages,
-      booksCount: booksCount || (totalMinutes > 0 ? 1 : 0),
+      booksCount: bookTitles.length,
       bookTitles,
     };
     dayCache.set(dateIso, computed);
@@ -2053,14 +2018,10 @@ export function doesRecordMatchUser(
   const rawRecEmail = normalizeEmailKey(record.userEmail);
   const recEmail =
     !isTargetPrimaryAdmin && rawRecEmail === 'doanthanhsang26@gmail.com' ? '' : rawRecEmail;
-  const recEmailPrefix = recEmail ? extractEmailPrefix(recEmail) : '';
   const recCccd =
     normalizeCccdKey(record.cccdNumber) ||
     extractEmbeddedCccdFromId(recUid) ||
     extractEmbeddedCccdFromId(recId);
-  const recName = normalizeNameKey(record.userName);
-  const recNameNoAccent = normalizeNameNoAccent(record.userName);
-  const recHandle = normalizeUsernameHandle(record.userName);
 
   const targetUid = !isPlaceholderOrGuestUid(targetUser.uid) ? toSafeStr(targetUser.uid) : '';
   const targetAliases = (Array.isArray(targetUser.aliasUids) ? targetUser.aliasUids : [])
@@ -2120,55 +2081,6 @@ export function doesRecordMatchUser(
     }
   }
 
-  const allTargetNames = [targetUser.userName || '', ...(targetUser.aliasNames || [])].filter(
-    Boolean
-  );
-  const targetNormNames = allTargetNames.map((n) => normalizeNameKey(n)).filter(Boolean);
-  const targetNoAccentNames = allTargetNames.map((n) => normalizeNameNoAccent(n)).filter(Boolean);
-  const targetHandles = allTargetNames.map((n) => normalizeUsernameHandle(n)).filter(Boolean);
-  const targetEmailPrefix = extractEmailPrefix(targetUser.userEmail);
-
-  // Nếu cả bản ghi và học sinh mục tiêu đều có họ tên rõ ràng nhưng khác nhau hoàn toàn -> KHÔNG khớp qua fuzzy name
-  const hasExplicitDifferentNames =
-    Boolean(recNameNoAccent && recNameNoAccent.length >= 4 && targetNoAccentNames.length > 0) &&
-    !targetNoAccentNames.some(
-      (tName) =>
-        tName === recNameNoAccent ||
-        (tName.length >= 4 &&
-          (tName.includes(recNameNoAccent) || recNameNoAccent.includes(tName)))
-    );
-
-  if (hasExplicitDifferentNames) {
-    return false;
-  }
-
-  // Nếu bản ghi đã có recUid rõ ràng của học sinh khác (và không khớp email hay CCCD ở trên) -> KHÔNG gán chéo qua tên
-  if (recUid && targetUid && !allTargetUidsSet.has(recUid)) {
-    if (recNameNoAccent && targetNoAccentNames.includes(recNameNoAccent)) return true;
-    return false;
-  }
-
-  if (recEmailPrefix && recEmailPrefix.length >= 4) {
-    if (targetEmailPrefix && recEmailPrefix === targetEmailPrefix) return true;
-    if (targetHandles.includes(recEmailPrefix)) return true;
-    if (targetNormNames.includes(recEmailPrefix)) return true;
-    if (targetUid.toLowerCase() === recEmailPrefix) return true;
-  }
-  if (targetEmailPrefix && targetEmailPrefix.length >= 4) {
-    if (recHandle && recHandle === targetEmailPrefix) return true;
-    if (recName && recName === targetEmailPrefix) return true;
-    if (recUid && recUid.toLowerCase() === targetEmailPrefix) return true;
-  }
-
-  if (recName) {
-    const targetEmail = normalizeEmailKey(targetUser.userEmail);
-    const emailConflict = recEmail && targetEmail && !allTargetEmailsSet.has(recEmail);
-    if (!emailConflict) {
-      if (targetNormNames.includes(recName)) return true;
-      if (recNameNoAccent && targetNoAccentNames.includes(recNameNoAccent)) return true;
-      if (recHandle && recHandle.length >= 4 && targetHandles.includes(recHandle)) return true;
-    }
-  }
 
   return false;
 }
@@ -2242,13 +2154,6 @@ export function aggregateUserReadingAnalytics(params: {
 
   // Ngày chuẩn theo múi giờ Việt Nam Asia/Ho_Chi_Minh (UTC+7)
   const todayIso = getVietnamDateKey();
-  const historicalFallbackDateIso =
-    lastKnownDateIso &&
-    isExplicitValidDateString(lastKnownDateIso) &&
-    normalizeToDateIso(lastKnownDateIso) !== todayIso
-      ? normalizeToDateIso(lastKnownDateIso)
-      : shiftVietnamDateKey(todayIso, -4);
-
   const safeJournalEntries = Array.isArray(journalEntries)
     ? journalEntries.filter((j) => j && !isSampleMockEntry(j))
     : [];
@@ -2299,8 +2204,9 @@ export function aggregateUserReadingAnalytics(params: {
     const dateIso = normalizeToVietnamDateIso(
       rawDate,
       ps.updatedAtMs || (ps as any).timestampMs || (ps as any).createdAt,
-      historicalFallbackDateIso
+      ''
     );
+    if (!dateIso) return;
     const displayDate = formatIsoToVnDate(dateIso);
     const cleanMins = sanitizeSessionMinutes(ps.durationMinutes);
     const minutes = cleanMins;
@@ -2409,7 +2315,7 @@ export function aggregateUserReadingAnalytics(params: {
           (s) =>
             s.source === 'paper_camera' &&
             toSafeStr(s.bookTitle).toLowerCase() === safeJeTitle.toLowerCase() &&
-            s.dateIso === normalizeToDateIso(je.readingDate || je.createdAt, historicalFallbackDateIso)
+            s.dateIso === normalizeToDateIso(je.readingDate || je.createdAt, '')
         );
         if (matchingPaper) return;
       }
@@ -2418,8 +2324,9 @@ export function aggregateUserReadingAnalytics(params: {
       const dateIso = normalizeToVietnamDateIso(
         rawDate,
         (je as any).timestampMs || (je as any).updatedAtMs,
-        historicalFallbackDateIso
+        ''
       );
+      if (!dateIso) return;
       const displayDate = formatIsoToVnDate(dateIso);
       const explicitMinutes = sanitizeSessionMinutes(
         Number(je.readingMinutes) ||
@@ -2429,7 +2336,8 @@ export function aggregateUserReadingAnalytics(params: {
           (je.durationSeconds ? Math.max(1, Math.round(je.durationSeconds / 60)) : 0)
       );
 
-      const minutes = explicitMinutes > 0 ? explicitMinutes : 10;
+      if (explicitMinutes <= 0) return;
+      const minutes = explicitMinutes;
       const rawPages =
         je.fromPage && je.toPage && je.toPage >= je.fromPage
           ? je.toPage - je.fromPage + 1
@@ -2565,8 +2473,9 @@ export function aggregateUserReadingAnalytics(params: {
     const dateIso = normalizeToVietnamDateIso(
       gs.dateIso || (gs as any).readingDate || (gs as any).date,
       gs.timestampMs || (gs as any).createdAt || (gs as any).updatedAt,
-      historicalFallbackDateIso
+      ''
     );
+    if (!dateIso) return;
     const displayDate = formatIsoToVnDate(dateIso);
     const sessionId = `global-${gs.id}`;
     const effectiveBookTitle = isGenericTimerTitle
@@ -2665,7 +2574,7 @@ export function aggregateUserReadingAnalytics(params: {
       );
       if (isBorrowerMatched) {
         const loanKey = `lib-loan-${b.id}`;
-        const borrowedDateIso = normalizeToDateIso(b.borrowedAt, historicalFallbackDateIso);
+        const borrowedDateIso = normalizeToDateIso(b.borrowedAt, '');
         const borrowedLabel = formatIsoToVnDate(borrowedDateIso);
         loanMap.set(loanKey, {
           bookId: b.id,
@@ -2694,8 +2603,9 @@ export function aggregateUserReadingAnalytics(params: {
       const dateIso = normalizeToVietnamDateIso(
         rawDate,
         q.timestampMs || q.updatedAtMs,
-        historicalFallbackDateIso
+        ''
       );
+      if (!dateIso) return;
       const displayDate = formatIsoToVnDate(dateIso);
       const scorePct =
         typeof q.score === 'number' && typeof q.total === 'number' && q.total > 0
@@ -2800,7 +2710,8 @@ export function aggregateUserReadingAnalytics(params: {
     if (deletedBooksSet.has(cleanTitle.toLowerCase())) return;
     const cleanMins = sanitizeSessionMinutes(customSess.minutes);
     if (cleanMins <= 0) return;
-    const dateIso = normalizeToDateIso(customSess.dateIso, todayIso);
+    const dateIso = normalizeToVietnamDateIso(customSess.dateIso, undefined, '');
+    if (!dateIso) return;
     const displayDate = formatIsoToVnDate(dateIso);
     const cleanPages = sanitizeSessionPages(
       customSess.pagesRead,
@@ -2933,6 +2844,7 @@ export function aggregateUserReadingAnalytics(params: {
       .replace(/^global-/, '')
       .replace(/^rs-journal-/, '')
       .replace(/^journal-/, '')
+      .replace(/^rj_/, '')
       .replace(/^j-paper-/, '')
       .replace(/^paper-/, '');
 
@@ -3173,48 +3085,10 @@ export function aggregateUserReadingAnalytics(params: {
   );
   let totalPages = Math.max(sessionsTotalPages, safeStoredTotalPages);
 
-  // Yêu cầu 5: Gỡ bẫy adminOverride = 0 VÀ không để adminOverride cũ ở 1 doc cắt hụt phút thật hợp nhất từ các doc alias / reading_sessions:
-  // - Nếu Admin khôi phục mức cao hơn thực tế -> giữ mức Admin + phút đọc mới sau mốc updatedAt.
-  // - Nếu dữ liệu thật đã lọc sạch lỗi 18000 (sessionsTotalMinutes / dailyHistoryTotalMinutes) cao hơn -> bảo toàn số phút thật cao hơn!
-  if (resolvedAdminOverride && Number(resolvedAdminOverride.updatedAt) > 0) {
-    const overrideAtMs = Number(resolvedAdminOverride.updatedAt) || 0;
-    const sessionsAfterOverride = allSessions.filter(
-      (s) =>
-        (Number(s.timestampMs) || 0) > overrideAtMs + 2000 &&
-        !String(s.id || '').startsWith('sess-direct-') &&
-        !String(s.id || '').startsWith('gs-restored-')
-    );
-    const addedMinutesAfterOverride = sessionsAfterOverride.reduce((sum, s) => sum + s.minutes, 0);
-    const addedPagesAfterOverride = sessionsAfterOverride.reduce((sum, s) => sum + s.pagesRead, 0);
-    const overrideMinutesVal =
-      typeof resolvedAdminOverride.totalMinutes === 'number' &&
-      Number.isFinite(resolvedAdminOverride.totalMinutes)
-        ? Math.round(resolvedAdminOverride.totalMinutes)
-        : -1;
-    const hasRealReadingData =
-      sessionsTotalMinutes > 0 || dailyHistoryTotalMinutes > 0 || firestoreUserTotalMinutes > 0;
-    if (overrideMinutesVal > 0) {
-      const overrideWithNewSessions = overrideMinutesVal + addedMinutesAfterOverride;
-      totalMinutes = Math.max(
-        overrideWithNewSessions,
-        sessionsTotalMinutes,
-        dailyHistoryTotalMinutes
-      );
-    } else if (overrideMinutesVal === 0 && !hasRealReadingData) {
-      totalMinutes = addedMinutesAfterOverride;
-    }
-    if (
-      typeof resolvedAdminOverride.totalPages === 'number' &&
-      Number.isFinite(resolvedAdminOverride.totalPages) &&
-      resolvedAdminOverride.totalPages > 0
-    ) {
-      totalPages = Math.max(
-        Math.round(Number(resolvedAdminOverride.totalPages)) + addedPagesAfterOverride,
-        sessionsTotalPages
-      );
-    } else if (totalMinutes > 0 && totalPages > totalMinutes * 2) {
-      totalPages = sanitizeSessionPages(0, totalMinutes, uid);
-    }
+  // An override is a cumulative baseline. Sessions may already be included in it.
+  if (resolvedAdminOverride) {
+    totalMinutes = Math.max(totalMinutes, Number(resolvedAdminOverride.totalMinutes) || 0);
+    totalPages = Math.max(totalPages, Number(resolvedAdminOverride.totalPages) || 0);
   }
 
   // Bảo vệ cấp độ tổng học sinh: nếu tổng trang tình cờ bằng tổng phút thì dịch chuyển 1 trang ở sách đầu tiên
@@ -3235,14 +3109,7 @@ export function aggregateUserReadingAnalytics(params: {
     .filter((s) => s.dateIso === todayIso)
     .reduce((sum, s) => sum + sanitizeSessionMinutes(s.minutes), 0);
   const dailyHistoryToday = Math.max(0, sanitizeDailyHistoryMinutes(mergedDailyHistory[todayIso] || 0));
-  const storedToday =
-    normalizeToVietnamDateIso(params.readingStats?.lastReadDate, undefined, '') === todayIso
-      ? Math.max(0, Number(params.readingStats?.totalMinutesToday) || 0)
-      : 0;
-  const minutesToday = Math.min(
-    totalMinutes,
-    Math.max(minutesTodayRaw, dailyHistoryToday, storedToday < 300 ? storedToday : 0)
-  );
+  const minutesToday = Math.min(totalMinutes, Math.max(minutesTodayRaw, dailyHistoryToday));
   if (minutesToday > 0) {
     mergedDailyHistory[todayIso] = Math.max(mergedDailyHistory[todayIso] || 0, minutesToday);
   }
@@ -3384,12 +3251,6 @@ export function aggregateUserReadingAnalytics(params: {
     const cleanDate = normalizeToVietnamDateIso(params.readingStats.lastReadDate, undefined, '');
     if (cleanDate) {
       allActiveDatesSet.add(cleanDate);
-      if (!mergedDailyHistory[cleanDate]) {
-        mergedDailyHistory[cleanDate] = Math.min(
-          90,
-          Math.max(1, cleanDate === todayIso && minutesToday > 0 ? minutesToday : Math.min(totalMinutes, 15))
-        );
-      }
     }
   }
 
@@ -3411,33 +3272,6 @@ export function aggregateUserReadingAnalytics(params: {
     fallbackStreak: totalMinutes > 0 ? Math.max(1, fallbackStoredStreak) : 0,
   });
 
-  // Đảm bảo nếu học sinh có chuỗi đang chạy hôm nay hoặc hôm qua thì phút của học sinh đó bắt buộc xuất hiện ở mergedDailyHistory của ngày tương ứng
-  if (calculatedStreak > 0 && totalMinutes > 0) {
-    if (allActiveDatesSet.has(todayIso) && (mergedDailyHistory[todayIso] || 0) <= 0) {
-      mergedDailyHistory[todayIso] = Math.max(
-        1,
-        Math.min(totalMinutes, minutesToday > 0 ? minutesToday : Math.min(15, totalMinutes))
-      );
-    } else if (allActiveDatesSet.has(yesterdayIso) && (mergedDailyHistory[yesterdayIso] || 0) <= 0) {
-      mergedDailyHistory[yesterdayIso] = Math.max(1, Math.min(totalMinutes, Math.min(15, totalMinutes)));
-    } else if ((mergedDailyHistory[todayIso] || 0) <= 0 && (mergedDailyHistory[yesterdayIso] || 0) <= 0) {
-      const candidateBaseDate = normalizeToVietnamDateIso(
-        resolvedManualStreakBase?.baseDate || resolvedAdminOverride?.baseDate || uniqueDatesDesc[0] || params.lastKnownDateIso,
-        undefined,
-        ''
-      );
-      if (candidateBaseDate === todayIso || candidateBaseDate === yesterdayIso) {
-        mergedDailyHistory[candidateBaseDate] = Math.max(
-          1,
-          Math.min(
-            totalMinutes,
-            candidateBaseDate === todayIso && minutesToday > 0 ? minutesToday : Math.min(15, totalMinutes)
-          )
-        );
-      }
-    }
-  }
-
   // Xây dựng biểu đồ cá nhân 7 ngày & 4 tuần SAU KHI đã hoàn thiện đầy đủ mergedDailyHistory
   const dailySeries7Days = buildContinuous7DaysSeries(allSessions, new Date(), mergedDailyHistory);
   const weeklySeries4Weeks = buildContinuous4WeeksSeries(allSessions, new Date(), mergedDailyHistory);
@@ -3457,7 +3291,7 @@ export function aggregateUserReadingAnalytics(params: {
     school,
     cccdNumber,
     avatar,
-    lastActiveIso: lastActiveIso || todayIso,
+    lastActiveIso,
     lastActiveLabel,
     lastActiveDate: lastActiveLabel,
     totalMinutes,
@@ -3604,7 +3438,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   // 1. Tải thêm Phiên đọc sách từ nguồn phụ Backend (nếu có server Express; bỏ qua im lặng ở môi trường static/preview vì đã đọc trực tiếp Firestore)
   try {
-    const res = await fetch('/api/khkt/reading-sessions');
+    const res = await fetch('/api/khkt/reading-sessions', { headers: await buildAuthHeaders() });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -3625,9 +3459,10 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
               userName: toSafeStr(s.userName) || 'Độc giả',
               dateIso: normalizeToVietnamDateIso(
                 s.dateIso || (s as any).readingDate || (s as any).date,
-                s.timestampMs || (s as any).createdAt
+                s.timestampMs,
+                ''
               ),
-              timestampMs: Number(s.timestampMs) || Date.now(),
+              timestampMs: Number(s.timestampMs) || 0,
               bookTitle: toSafeStr(s.bookTitle) || 'Sách đọc trên READ+',
               minutes: cappedMins,
               pagesRead: sanitizeSessionPages(s.pagesRead, cappedMins),
@@ -3668,7 +3503,8 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
           }
           const sessionDateIso = normalizeToVietnamDateIso(
             d.dateIso || d.readingDate || d.date,
-            d.timestampMs || d.timestamp || d.createdAt || d.updatedAt
+            d.timestampMs || d.timestamp,
+            ''
           );
           const parsedCreatedMs =
             typeof d.createdAt === 'string' || typeof d.createdAt === 'number'
@@ -3713,7 +3549,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   // 2. Tải thêm Phiên đọc sách giấy từ nguồn phụ Backend (nếu có) & Cloud SQL
   try {
-    const res = await fetch('/api/khkt/paper-sessions');
+    const res = await fetch('/api/khkt/paper-sessions', { headers: await buildAuthHeaders() });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -3746,7 +3582,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   // 3. Tải danh sách Hồ sơ đăng ký KHKT từ Cloud SQL (& nguồn phụ Backend nếu có)
   try {
-    const res = await fetch('/api/khkt/registrations');
+    const res = await fetch('/api/khkt/registrations', { headers: await buildAuthHeaders() });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -4637,24 +4473,6 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
           extractSafePositiveTotal(data.pagesRead)
         );
 
-        // Chỉ chèn lastReadDate vào dailyHistory khi hồ sơ hoàn toàn chưa có bất kỳ ngày lịch sử nào
-        // (tránh tự bịa thêm +90 phút vào ngày lastReadDate làm đội tổng phút & biểu đồ)
-        const docHasAnyDailyHistory =
-          (data.dailyHistory && Object.keys(data.dailyHistory).length > 0) ||
-          (data.readingHistoryByDate && Object.keys(data.readingHistoryByDate).length > 0);
-        if (
-          !docHasAnyDailyHistory &&
-          Object.keys(u.dailyHistory).length === 0 &&
-          data.lastReadDate &&
-          isExplicitValidDateString(data.lastReadDate) &&
-          docTopMinutes > 0
-        ) {
-          const lastReadKey = getVietnamDateKey(data.lastReadDate, '');
-          if (lastReadKey && !u.dailyHistory[lastReadKey]) {
-            mergeDateMinutesAndPages(lastReadKey, Math.min(90, Math.max(1, docTopMinutes)));
-          }
-        }
-
         if (
           data.readingStatsJson ||
           docTopMinutes > 0 ||
@@ -4835,7 +4653,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
         const studentUid = toSafeStr(d.studentId || d.uid || d.userId);
         const studentClass = toSafeStr(d.userClass || d.studentClass || d.className);
         const resolvedDateIso = getVietnamDateKey(
-          d.dateKey || d.createdAtIso || d.dateIso || d.createdAt,
+          d.dateKey || d.dateIso,
           ''
         );
         if (!jId || (!studentName && !studentEmail && !studentCccd && !studentUid)) return;
@@ -4861,7 +4679,8 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
             author: toSafeStr(d.author || 'Tác giả'),
             quote: toSafeStr(d.favoriteQuote || d.quote || d.impressiveDetail || d.summary),
             note: toSafeStr(d.content || d.note || d.reflection || d.lessonLearned),
-            createdAt: resolvedDateIso || getVietnamDateKey(),
+            createdAt: resolvedDateIso,
+            readingDate: resolvedDateIso,
             readingMinutes: Number(d.readingMinutes || d.minutes) || undefined,
             readingFormat: d.readingFormat,
             impressiveDetail: toSafeStr(d.impressiveDetail || d.favoriteQuote) || undefined,
@@ -5129,8 +4948,8 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
       )
     );
 
-    if (!matchedAnyUser) {
-      const dateIso = normalizeToVietnamDateIso(gs.dateIso, gs.timestampMs);
+    const dateIso = normalizeToVietnamDateIso(gs.dateIso, gs.timestampMs, '');
+    if (!matchedAnyUser || !dateIso) {
       const mins = cleanMins;
       unassignedRecords.push({
         id: gs.id,
@@ -5181,8 +5000,8 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
       )
     );
 
-    if (!matchedAnyUser) {
-      const dateIso = normalizeToVietnamDateIso(ps.readingDate || ps.completedAt, ps.updatedAtMs);
+    const dateIso = normalizeToVietnamDateIso(ps.readingDate || ps.completedAt, undefined, '');
+    if (!matchedAnyUser || !dateIso) {
       const mins = sanitizeSessionMinutes(ps.durationMinutes);
       unassignedRecords.push({
         id: ps.id,
@@ -5747,41 +5566,9 @@ export function recalculateReaderProfileFromDeduplicatedSessions(
   let totalMinutes = Math.max(sessionsSumMinutes, dailyHistorySumMinutes, prevSafeMinutes);
   let totalPages = Math.max(sessionsSumPages, prevSafePages);
 
-  if (profile.adminOverride && Number(profile.adminOverride.updatedAt) > 0) {
-    const overrideAtMs = Number(profile.adminOverride.updatedAt) || 0;
-    const sessionsAfterOverride = deduplicatedSessions.filter(
-      (s) =>
-        (Number(s.timestampMs) || 0) > overrideAtMs + 2000 &&
-        !String(s.id || '').startsWith('sess-direct-') &&
-        !String(s.id || '').startsWith('gs-restored-')
-    );
-    const addedMinutesAfterOverride = sessionsAfterOverride.reduce((sum, s) => sum + s.minutes, 0);
-    const addedPagesAfterOverride = sessionsAfterOverride.reduce((sum, s) => sum + s.pagesRead, 0);
-    const overrideMinutesVal =
-      typeof profile.adminOverride.totalMinutes === 'number' &&
-      Number.isFinite(profile.adminOverride.totalMinutes)
-        ? Math.round(profile.adminOverride.totalMinutes)
-        : -1;
-    const hasRealReadingData = sessionsSumMinutes > 0 || dailyHistorySumMinutes > 0;
-    if (overrideMinutesVal > 0) {
-      totalMinutes = Math.max(
-        overrideMinutesVal + addedMinutesAfterOverride,
-        sessionsSumMinutes,
-        dailyHistorySumMinutes
-      );
-    } else if (overrideMinutesVal === 0 && !hasRealReadingData) {
-      totalMinutes = addedMinutesAfterOverride;
-    }
-    if (
-      typeof profile.adminOverride.totalPages === 'number' &&
-      Number.isFinite(profile.adminOverride.totalPages) &&
-      profile.adminOverride.totalPages > 0
-    ) {
-      totalPages = Math.max(
-        Math.round(Number(profile.adminOverride.totalPages)) + addedPagesAfterOverride,
-        sessionsSumPages
-      );
-    }
+  if (profile.adminOverride) {
+    totalMinutes = Math.max(totalMinutes, Number(profile.adminOverride.totalMinutes) || 0);
+    totalPages = Math.max(totalPages, Number(profile.adminOverride.totalPages) || 0);
   }
 
   const totalSessions = deduplicatedSessions.length;
@@ -6544,25 +6331,15 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
               );
             }
           }
-          if (Array.isArray(parsedStats.activeDates)) {
-            parsedStats.activeDates.forEach((dKey) => {
-              const targetMap = recoveredDaysByUid.get(matchedReader.uid) || {};
-              const cleanDate = getVietnamDateKey(dKey, '');
-              if (cleanDate && !targetMap[cleanDate]) {
-                targetMap[cleanDate] = 15;
-                recoveredDaysByUid.set(matchedReader.uid, targetMap);
-              }
-            });
-          }
           if (
             parsedStats.lastReadDate &&
             isExplicitValidDateString(parsedStats.lastReadDate) &&
-            (Number(parsedStats.totalMinutes) || 0) > 0
+            (Number(parsedStats.totalMinutesToday) || 0) > 0
           ) {
             recordHistoricalDayForMatchingReader(
               { uid: matchedReader.uid },
               parsedStats.lastReadDate,
-              Math.min(90, Number(parsedStats.totalMinutesToday) || Number(parsedStats.totalMinutes) || 15),
+              Math.min(90, Number(parsedStats.totalMinutesToday)),
               false
             );
           }
@@ -6579,8 +6356,8 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
           const rawEntry = j as unknown as Record<string, unknown>;
           recordHistoricalDayForMatchingReader(
             { uid: matchedReader.uid },
-            j.createdAt || rawEntry.date,
-            Number(rawEntry.minutesSpent || rawEntry.minutes) || 15,
+            j.readingDate || rawEntry.date,
+            Number(j.readingMinutes || rawEntry.minutesSpent || rawEntry.minutes) || 0,
             false
           );
         });
@@ -6657,7 +6434,7 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
 
   // Quét thêm `/api/khkt/reading-sessions` từ Backend DB nếu có
   try {
-    const res = await fetch('/api/khkt/reading-sessions');
+    const res = await fetch('/api/khkt/reading-sessions', { headers: await buildAuthHeaders() });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
@@ -6736,8 +6513,8 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
           userName: String(d.studentName || d.name || d.userName || ''),
           cccdNumber: String(d.cccdNumber || ''),
         },
-        d.dateKey || d.createdAtIso || d.dateIso || d.createdAt,
-        d.readingMinutes || d.minutes || 15,
+        d.dateKey || d.dateIso,
+        d.readingMinutes || d.minutes || 0,
         false
       );
     });

@@ -50,6 +50,7 @@ import {
   getPerUserHistoryKey,
   restoreSingleAccountDataAndStreak,
   ACCOUNT_DATA_RESTORED_EVENT,
+  getStoredReadingSessionDate,
   upsertReadingSessionById,
   computeUserReadingTotalsFromSessions,
   flushUnsyncedReadingSessionsToServer,
@@ -61,7 +62,7 @@ import { AuthModal } from "./components/AuthModal";
 import { saveStudentReadingJournal } from "./services/readingJournalService";
 import { Lock, ShieldCheck, LogIn, RefreshCw, AlertCircle, X, Copy, Check } from "lucide-react";
 import { safeSetLocalStorage } from "./firebase";
-import { sqlApiClient } from "./services/sqlApiClient";
+import { buildAuthHeaders, sqlApiClient } from "./services/sqlApiClient";
 import BookLibrary from "./components/BookLibrary";
 import {
   ExternalWebLinkReader,
@@ -1791,7 +1792,7 @@ function AppContent() {
       try {
         const resRegs = await fetch(
           `${buildSafeApiUrl("/api/khkt/registrations")}?t=${Date.now()}`,
-          { cache: "no-store" }
+          { cache: "no-store", headers: await buildAuthHeaders() }
         );
         if (resRegs.ok) {
           const text = await resRegs.text();
@@ -4750,65 +4751,6 @@ function AppContent() {
         Math.max(1, updatedStreakForToast)
       );
 
-      if (entryMinutes > 0 && entryMinutes <= 90) {
-        emitFirestoreSyncStatus({
-          status: "syncing",
-          message: `Đang đồng bộ +${entryMinutes} phút lên máy chủ...`,
-          timestamp: new Date().toLocaleTimeString("vi-VN"),
-          docId: activeUid,
-          deltaMinutes: entryMinutes,
-        });
-        const nextJournalStreak = Math.max(
-          1,
-          updatedStreakForToast,
-          Number(statsRef.current?.currentStreak) || 0
-        );
-        const nextJournalLongestStreak = Math.max(
-          nextJournalStreak,
-          Number(statsRef.current?.longestStreak) || 0
-        );
-        sqlApiClient
-          .upsertUser(
-            activeUid,
-            stripUndefined({
-              id: activeUid,
-              uid: activeUid,
-              name: resolvedName,
-              email: resolvedEmail || "",
-              userEmail: resolvedEmail || "",
-              ...(resolvedClass ? { className: resolvedClass } : {}),
-              ...(resolvedSchool ? { school: resolvedSchool } : {}),
-              cccdNumber: resolvedCccd || "",
-              deltaMinutes: entryMinutes,
-              deltaPages: Math.max(1, entryPages),
-              deltaDateKey: todayIso,
-              lastReadDate: todayIso,
-              streak: nextJournalStreak,
-              currentStreak: nextJournalStreak,
-              readingStreak: nextJournalStreak,
-              longestStreak: nextJournalLongestStreak,
-              updatedAt: new Date().toISOString(),
-            })
-          )
-          .then(() => {
-            emitFirestoreSyncStatus({
-              status: "success",
-              message: `Đã đồng bộ +${entryMinutes} phút (${todayIso})`,
-              timestamp: new Date().toLocaleTimeString("vi-VN"),
-              docId: activeUid,
-              deltaMinutes: entryMinutes,
-            });
-          })
-          .catch((err) => {
-            emitFirestoreSyncStatus({
-              status: "error",
-              message: `Lỗi lưu dữ liệu (${activeUid}): ${err?.message || "Tạm gián đoạn"}`,
-              timestamp: new Date().toLocaleTimeString("vi-VN"),
-              docId: activeUid,
-              deltaMinutes: entryMinutes,
-            });
-          });
-      }
       recordGlobalReadingSession({
         id: `rs-journal-${newEntry.id}`,
         uid: activeUid,
@@ -4824,6 +4766,13 @@ function AppContent() {
         author: entry.author || "Tác giả",
         source: "journal",
         verificationScore: entry.verificationScore,
+      }).then((result) => {
+        emitFirestoreSyncStatus({
+          status: result.ok ? "success" : "error",
+          message: result.ok ? `Đã đồng bộ +${result.minutes} phút (${todayIso})` : result.errorMessage || "Không thể lưu phiên đọc.",
+          timestamp: new Date().toLocaleTimeString("vi-VN"),
+          docId: activeUid,
+        });
       });
     }
   };
@@ -4924,65 +4873,6 @@ function AppContent() {
         Math.max(1, updatedStreakVal)
       );
 
-      if (safeMins > 0 && safeMins <= 90) {
-        emitFirestoreSyncStatus({
-          status: "syncing",
-          message: `Đang đồng bộ +${safeMins} phút lên máy chủ...`,
-          timestamp: new Date().toLocaleTimeString("vi-VN"),
-          docId: activeUid,
-          deltaMinutes: safeMins,
-        });
-        const nextManualStreak = Math.max(
-          1,
-          updatedStreakVal,
-          Number(statsRef.current?.currentStreak) || 0
-        );
-        const nextManualLongestStreak = Math.max(
-          nextManualStreak,
-          Number(statsRef.current?.longestStreak) || 0
-        );
-        sqlApiClient
-          .upsertUser(
-            activeUid,
-            stripUndefined({
-              id: activeUid,
-              uid: activeUid,
-              name: resolvedName,
-              email: resolvedEmail || "",
-              userEmail: resolvedEmail || "",
-              ...(resolvedClass ? { className: resolvedClass } : {}),
-              ...(resolvedSchool ? { school: resolvedSchool } : {}),
-              cccdNumber: resolvedCccd || "",
-              deltaMinutes: safeMins,
-              deltaPages: Math.max(1, estimatedPages),
-              deltaDateKey: todayIso,
-              lastReadDate: todayIso,
-              streak: nextManualStreak,
-              currentStreak: nextManualStreak,
-              readingStreak: nextManualStreak,
-              longestStreak: nextManualLongestStreak,
-              updatedAt: new Date().toISOString(),
-            })
-          )
-          .then(() => {
-            emitFirestoreSyncStatus({
-              status: "success",
-              message: `Đã đồng bộ +${safeMins} phút (${todayIso})`,
-              timestamp: new Date().toLocaleTimeString("vi-VN"),
-              docId: activeUid,
-              deltaMinutes: safeMins,
-            });
-          })
-          .catch((err) => {
-            emitFirestoreSyncStatus({
-              status: "error",
-              message: `Lỗi ghi Firestore (${activeUid}): ${err?.message || "Từ chối ghi dữ liệu"}`,
-              timestamp: new Date().toLocaleTimeString("vi-VN"),
-              docId: activeUid,
-              deltaMinutes: safeMins,
-            });
-          });
-      }
       recordGlobalReadingSession({
         uid: activeUid,
         userEmail: resolvedEmail,
@@ -4996,6 +4886,13 @@ function AppContent() {
         bookTitle: activeBook?.title || "Đọc sách trực tuyến trên READ+",
         author: activeBook?.author || "Thư viện READ+",
         source: "ebook_timer",
+      }).then((result) => {
+        emitFirestoreSyncStatus({
+          status: result.ok ? "success" : "error",
+          message: result.ok ? `Đã đồng bộ +${result.minutes} phút (${todayIso})` : result.errorMessage || "Không thể lưu phiên đọc.",
+          timestamp: new Date().toLocaleTimeString("vi-VN"),
+          docId: activeUid,
+        });
       });
     },
     [
@@ -5025,6 +4922,7 @@ function AppContent() {
         title?: string;
         author?: string;
         sessionId?: string;
+        readingDate?: string;
         silent?: boolean;
         finalizeOnly?: boolean;
         deltaMinutes?: number;
@@ -5136,6 +5034,8 @@ function AppContent() {
         explicitSessionId ||
         `rs-${normalizeAccountStorageId(activeUid)}-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
 
+      const readingDate = getStoredReadingSessionDate(activeUid, effectiveSessionId) ||
+        getVietnamDateKey(bookInfo?.readingDate, "") || todayIso;
       const resolvedBookId = String(bookInfo?.id || activeBook?.id || "").trim();
       const resolvedBookTitle = String(
         bookInfo?.title || activeBook?.title || "Phiên đọc sách trực tuyến"
@@ -5214,7 +5114,7 @@ function AppContent() {
           userName: resolvedName,
           userEmail: resolvedEmail,
           studentClass: resolvedClass,
-          dateStr: todayIso,
+          dateStr: readingDate,
           elapsedSeconds:
             rawSeconds > 0 ? Math.min(5400, rawSeconds) : sessionTotalMinutes * 60,
           sessionPages: safePages,
@@ -5246,6 +5146,12 @@ function AppContent() {
       let latestTodayTotalMinutes = sessionTotalMinutes;
 
       setStats((prev) => {
+        if (readingDate !== todayIso) {
+          const { nextStats } = applyReadingSessionToStats(prev, localDeltaMinutes, localDeltaPages, 0, readingDate);
+          updatedStreakVal = nextStats.currentStreak;
+          latestTodayTotalMinutes = nextStats.totalMinutesToday;
+          return nextStats;
+        }
         const savedLastDate = (prev.lastReadDate || prev.lastSessionDate || "").trim();
         const isSameDay = savedLastDate === todayIso;
         const prevCurrentStreak = Math.max(0, Number(prev.currentStreak) || 0);
@@ -5391,7 +5297,7 @@ function AppContent() {
             creditSessionId: effectiveSessionId,
             sessionTotalMinutes,
             sessionTotalPages: safePages,
-            deltaDateKey: todayIso,
+            deltaDateKey: readingDate,
             bookId: resolvedBookId,
             bookTitle: resolvedBookTitle,
             author: resolvedBookAuthor,
@@ -5401,16 +5307,16 @@ function AppContent() {
             cccdNumber: resolvedCccd || "",
             className: resolvedClass || "",
             school: resolvedSchool || "",
-            lastReadDate: todayIso,
-            streak: estimatedNextStreak,
-            currentStreak: estimatedNextStreak,
-            readingStreak: estimatedNextStreak,
-            longestStreak: estimatedNextLongestStreak,
+            lastReadDate: readingDate,
+            ...(readingDate === todayIso ? {
+              streak: estimatedNextStreak,
+              longestStreak: estimatedNextLongestStreak,
+            } : {}),
             updatedAt: new Date(nowMs).toISOString(),
           };
           if (deltaMinutes > 0) {
             rawUserPayload.deltaMinutes = deltaMinutes;
-            rawUserPayload.deltaDateKey = todayIso;
+            rawUserPayload.deltaDateKey = readingDate;
           }
           if (deltaPages > 0) {
             rawUserPayload.deltaPages = deltaPages;
@@ -5439,7 +5345,7 @@ function AppContent() {
             userName: resolvedName || "Độc giả READ+",
             cccdNumber: resolvedCccd || "",
             studentClass: resolvedClass || "",
-            dateIso: todayIso,
+            dateIso: readingDate,
             timestampMs: nowMs,
             minutes: sessionTotalMinutes,
             pagesRead: Math.max(1, safePages),
@@ -5606,11 +5512,12 @@ function AppContent() {
           title: session.bookTitle,
           author: session.author || "Sách giấy thực tế",
           sessionId: canonicalPaperSessionId,
+          readingDate: session.readingDate,
         },
         session.durationSeconds || minutesToRecord * 60
       );
 
-      const todayIso = getLocalTodayDateStr();
+      const readingDate = getVietnamDateKey(session.readingDate, "") || getLocalTodayDateStr();
       const formattedCreatedAt = new Date().toLocaleDateString("vi-VN");
       const pageRangeText =
         session.fromPage && session.toPage
@@ -5626,7 +5533,7 @@ function AppContent() {
         bookId: session.bookId || "paper-book",
         bookTitle: session.bookTitle,
         author: session.author || "Sách giấy thực tế",
-        readingDate: todayIso,
+        readingDate,
         readingFormat: "Sách giấy",
         readingMinutes: minutesToRecord,
         durationSeconds: session.durationSeconds,

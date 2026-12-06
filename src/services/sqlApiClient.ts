@@ -1,7 +1,16 @@
+import { auth } from "../firebase";
+
 const STORAGE_KEY_AUTH_TOKEN = "readplus_auth_token";
-async function buildAuthHeaders(): Promise<Record<string,string>> {
-  const headers: Record<string,string> = {"Content-Type":"application/json"};
-  try {const token=window.localStorage.getItem(STORAGE_KEY_AUTH_TOKEN);if(token && token.split(".").length === 2) headers.Authorization=`Bearer ${token}`;}catch{}
+
+export async function buildAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY_AUTH_TOKEN);
+    const token = stored?.split(".").length === 2 ? stored : await auth.currentUser?.getIdToken();
+    if (token) headers.Authorization = "Bearer " + token;
+  } catch {
+    // Requests without a session are handled by the server.
+  }
   return headers;
 }
 

@@ -1,3 +1,4 @@
+import { resolveRequestUser } from "./src/middleware/auth.ts";
 import { getFile, putFile, deleteFile, pdfFileKey } from "./server/storage/fileStore.ts";
 import { sendStoredFile } from "./server/storage/sendFile.ts";
 import { asyncRoute } from "./server/http.ts";
@@ -3752,13 +3753,19 @@ function parseRequestBody(body: any): Record<string, any> {
 }
 
 // 1. KHKT Student Registrations Endpoints (Cross-Device Sync Server Store)
-app.get("/api/khkt/registrations", asyncRoute(async (_req: Request, res: Response) => {
+app.get("/api/khkt/registrations", asyncRoute(async (req: Request, res: Response) => {
+  const principal = await resolveRequestUser(req);
+  if (!principal) return res.status(401).json({ error: "Yêu cầu đăng nhập hợp lệ." });
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   const registrations = (await loadKhktRegistrations());
-  return res.json({ status: "success", registrations });
+  return res.json({ status: "success", registrations: principal.isAdmin ? registrations : registrations.filter((record) =>
+    record.uid === principal.uid || Boolean(principal.email && String(record.email || "").toLowerCase().trim() === principal.email)
+  ) });
 }));
 
 app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) => {
+  const principal = await resolveRequestUser(req);
+  const isAdmin = Boolean(principal?.isAdmin);
   const payload = parseRequestBody(req.body);
   const {
     id,
@@ -3804,6 +3811,10 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
 
   if (existingIdx >= 0) {
     const current = list[existingIdx];
+    if (!isAdmin && !(principal && (current.uid === principal.uid ||
+      (principal.email && String(current.email || "").trim().toLowerCase() === principal.email)))) {
+      return res.status(403).json({ error: "Bạn không có quyền cập nhật đăng ký này." });
+    }
     // Nếu là gói đồng bộ nền từ thiết bị học sinh mà trên Server đã được Admin duyệt (approved/rejected),
     // giữ nguyên trạng thái đã duyệt của Admin để trả ngược về cho thiết bị học sinh.
     if (
@@ -3811,16 +3822,16 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
       (current.status === "approved" || current.status === "rejected") &&
       (!incomingUpdatedAtMs || (current.updatedAtMs || 0) >= Number(incomingUpdatedAtMs))
     ) {
-      return res.json({ status: "success", registration: current, registrations: list });
+      return res.json({ status: "success", registration: current, registrations: isAdmin ? list : [] });
     }
 
-    const preserveReviewedStatus =
+    const preserveReviewedStatus = !isAdmin ? current.status :
       isBackgroundSync &&
       (incomingStatus === "approved" || incomingStatus === "rejected")
         ? incomingStatus
         : isBackgroundSync && (current.status === "approved" || current.status === "rejected")
         ? current.status
-        : incomingStatus === "approved" || incomingStatus === "rejected"
+        : isAdmin && (incomingStatus === "approved" || incomingStatus === "rejected")
         ? incomingStatus
         : "pending";
 
@@ -3831,8 +3842,8 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
       className: String(className).trim().toUpperCase(),
       cccdNumber: cleanCccd,
       schoolCode: String(schoolCode).trim().toUpperCase(),
-      email: email ? String(email).trim() : current.email,
-      uid: uid ? String(uid) : current.uid,
+      email: isAdmin && email ? String(email).trim() : current.email,
+      uid: isAdmin && uid ? String(uid) : current.uid,
       readingGoalMinutes: Number(readingGoalMinutes) || current.readingGoalMinutes || 25,
       commitmentAccepted: Boolean(commitmentAccepted ?? true),
       status: preserveReviewedStatus,
@@ -3858,7 +3869,7 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
 
     list[existingIdx] = updatedRecord;
     (await saveKhktRegistrations(list));
-    return res.json({ status: "success", registration: updatedRecord, registrations: list });
+    return res.json({ status: "success", registration: updatedRecord, registrations: isAdmin ? list : [] });
   }
 
   const newRecord = {
@@ -3868,7 +3879,7 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
     cccdNumber: cleanCccd,
     schoolCode: String(schoolCode).trim().toUpperCase(),
     email: email ? String(email).trim() : undefined,
-    uid: uid ? String(uid) : undefined,
+    uid: isAdmin && uid ? String(uid) : principal?.uid,
     readingGoalMinutes: Number(readingGoalMinutes) || 25,
     commitmentAccepted: Boolean(commitmentAccepted ?? true),
     status:
@@ -3884,7 +3895,7 @@ app.post("/api/khkt/register", asyncRoute(async (req: Request, res: Response) =>
 
   list.unshift(newRecord);
   (await saveKhktRegistrations(list));
-  return res.json({ status: "success", registration: newRecord, registrations: list });
+  return res.json({ status: "success", registration: newRecord, registrations: isAdmin ? list : [] });
 }));
 
 const ADMIN_EMAIL = "doanthanhsang26@gmail.com";
@@ -4285,13 +4296,19 @@ async function savePaperSessionsStore(list: any[]) {
 await writeDocument("paper_sessions_legacy", list);
 }
 
-app.get("/api/khkt/paper-sessions", asyncRoute(async (_req: Request, res: Response) => {
+app.get("/api/khkt/paper-sessions", asyncRoute(async (req: Request, res: Response) => {
+  const principal = await resolveRequestUser(req);
+  if (!principal) return res.status(401).json({ error: "Yêu cầu đăng nhập hợp lệ." });
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-  const sessions = (await loadPaperSessionsStore());
-  return res.json({ status: "success", sessions });
+  const sessions = await loadPaperSessionsStore();
+  const visible = principal.isAdmin ? sessions : sessions.filter((session) => session && (
+    session.uid === principal.uid || Boolean(principal.email &&
+      String(session.studentEmail || session.userEmail || "").trim().toLowerCase() === principal.email)
+  ));
+  return res.json({ status: "success", sessions: visible });
 }));
 
-app.post("/api/khkt/paper-sessions", asyncRoute(async (req: Request, res: Response) => {
+app.post("/api/khkt/paper-sessions", requireKhktOwnerAdmin, asyncRoute(async (req: Request, res: Response) => {
   const payload = parseRequestBody(req.body);
   if (!payload || !payload.id || !payload.bookTitle) {
     return res.status(400).json({ error: "Thiếu thông tin phiên đọc sách giấy." });
@@ -4303,7 +4320,7 @@ app.post("/api/khkt/paper-sessions", asyncRoute(async (req: Request, res: Respon
   return res.json({ status: "success", session: payload, sessions: updated });
 }));
 
-app.delete("/api/khkt/paper-sessions/:id", asyncRoute(async (req: Request, res: Response) => {
+app.delete("/api/khkt/paper-sessions/:id", requireKhktOwnerAdmin, asyncRoute(async (req: Request, res: Response) => {
   const { id } = req.params;
   const list = (await loadPaperSessionsStore());
   const updated = list.filter((s: any) => s && s.id !== id);
@@ -4358,17 +4375,14 @@ function sanitizeBackendReadingSessions(rawList: any[]): { list: any[]; changed:
   return { list: cleaned, changed };
 }
 
-app.get("/api/khkt/reading-sessions", asyncRoute(async (_req: Request, res: Response) => {
+app.get("/api/khkt/reading-sessions", requireKhktOwnerAdmin, asyncRoute(async (_req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   const rawSessions = (await loadReadingSessionsStore());
-  const { list: sessions, changed } = sanitizeBackendReadingSessions(rawSessions);
-  if (changed) {
-    (await saveReadingSessionsStore(sessions));
-  }
+  const { list: sessions } = sanitizeBackendReadingSessions(rawSessions);
   return res.json({ status: "success", sessions });
 }));
 
-app.post("/api/khkt/reading-sessions", asyncRoute(async (req: Request, res: Response) => {
+app.post("/api/khkt/reading-sessions", requireKhktOwnerAdmin, asyncRoute(async (req: Request, res: Response) => {
   const payload = parseRequestBody(req.body);
   if (!payload || !payload.id) {
     return res.status(400).json({ error: "Thiếu thông tin phiên đọc sách." });
@@ -4397,16 +4411,8 @@ app.post("/api/khkt/reading-sessions", asyncRoute(async (req: Request, res: Resp
     userName: userName || (userEmail ? userEmail.split("@")[0] : "Độc giả chưa định danh"),
     cccdNumber,
     studentClass: String(payload.studentClass || "").trim(),
-    dateIso: String(
-      payload.dateIso ||
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: "Asia/Ho_Chi_Minh",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date())
-    ).slice(0, 10),
-    timestampMs: Number(payload.timestampMs) || Date.now(),
+    dateIso: String(payload.dateIso || "").slice(0, 10),
+    timestampMs: Number(payload.timestampMs) || 0,
     minutes: rawMins,
     pagesRead: rawPages,
     bookId: payload.bookId ? String(payload.bookId) : undefined,
@@ -4494,7 +4500,7 @@ app.post("/api/khkt/reading-sessions/assign", requireKhktOwnerAdmin, asyncRoute(
   });
 }));
 
-app.post("/api/khkt/reading-sessions/clean-recalculate", asyncRoute(async (_req: Request, res: Response) => {
+app.post("/api/khkt/reading-sessions/clean-recalculate", requireKhktOwnerAdmin, asyncRoute(async (_req: Request, res: Response) => {
   // Quét và xóa vĩnh viễn các bản ghi lỗi có minutes >= 300 (hoặc 36000) khỏi store
   const rawReading = (await loadReadingSessionsStore());
   const { list: cleanedReading, changed } = sanitizeBackendReadingSessions(rawReading);

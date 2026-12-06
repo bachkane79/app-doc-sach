@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import {
   AuthRequest,
   optionalAuth,
+  requireAuth,
   requireAdminAuth,
 } from "../../src/middleware/auth.ts";
 import {
@@ -37,16 +38,34 @@ import {
 
 export const sqlDbRouter = Router();
 
+async function canAccessReader(req: AuthRequest, uid: string): Promise<boolean> {
+  if (req.user?.isAdmin || req.user?.uid === uid) return true;
+  if (!req.user?.email) return false;
+  const profile = await getUserByUid(uid);
+  if (String(profile?.email || "").trim().toLowerCase() === req.user.email) return true;
+  const registrations = await listRegistrations({ email: req.user.email });
+  return registrations.some((registration) =>
+    String(registration.email || "").trim().toLowerCase() === req.user?.email &&
+    registration.status === "approved" &&
+    (registration.uid === uid || (registration.cccdNumber &&
+      uid === "khkt-cccd-" + registration.cccdNumber))
+  );
+}
+
 function getQueryStr(val: unknown): string | undefined {
   return typeof val === "string" && val.trim() ? val.trim() : undefined;
 }
 
 // ===== USERS & READING STATS =====
-sqlDbRouter.get("/users/:uid", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.get("/users/:uid", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const uid = String(req.params.uid || "").trim();
     if (!uid) {
       res.status(400).json({ error: "Thiếu mã định danh người dùng." });
+      return;
+    }
+    if (!(await canAccessReader(req, uid))) {
+      res.status(403).json({ error: "Bạn không có quyền xem hồ sơ này." });
       return;
     }
     const user = await getUserByUid(uid);
@@ -61,10 +80,12 @@ sqlDbRouter.get("/users/:uid", optionalAuth, async (req: AuthRequest, res: Respo
   }
 });
 
-sqlDbRouter.post("/users/lookup", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.post("/users/lookup", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, cccdNumber } = (req.body || {}) as Record<string, string | undefined>;
-    const matches = await lookupUsers({ uid, email, cccdNumber });
+    const matches = await lookupUsers(req.user?.isAdmin ? { uid, email, cccdNumber } : {
+      uid: req.user?.uid, email: req.user?.email ?? undefined,
+    });
     res.json({ status: "success", users: matches });
   } catch (err) {
     console.error("[SQL API] POST /users/lookup failed:", err);
@@ -72,7 +93,7 @@ sqlDbRouter.post("/users/lookup", optionalAuth, async (req: AuthRequest, res: Re
   }
 });
 
-sqlDbRouter.put("/users/:uid", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.put("/users/:uid", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const uid = String(req.params.uid || "").trim();
     if (!uid || uid.length > 160) {
@@ -83,13 +104,13 @@ sqlDbRouter.put("/users/:uid", optionalAuth, async (req: AuthRequest, res: Respo
       req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
     const isAdmin = Boolean(req.user?.isAdmin);
 
-    // If caller is authenticated via Firebase/session and NOT admin, prevent overwriting a different Firebase UID
-    if (req.user && !isAdmin && !uid.startsWith("khkt-cccd-") && req.user.uid !== uid) {
-      res.status(403).json({ error: "Bạn không có quyền cập nhật hồ sơ của tài khoản khác." });
+    if (!(await canAccessReader(req, uid))) {
+      res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
       return;
     }
-
-    const saved = await upsertUserProfile(uid, payload, { isAdmin });
+    const saved = await upsertUserProfile(uid, isAdmin ? payload : {
+      ...payload, email: req.user?.email ?? "", userEmail: req.user?.email ?? "",
+    }, { isAdmin });
     res.json({ status: "success", user: saved });
   } catch (err) {
     console.error("[SQL API] PUT /users/:uid failed:", err);
@@ -98,17 +119,18 @@ sqlDbRouter.put("/users/:uid", optionalAuth, async (req: AuthRequest, res: Respo
 });
 
 // ===== READING SESSIONS =====
-sqlDbRouter.get("/reading-sessions", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.get("/reading-sessions", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    const isAdmin = Boolean(req.user?.isAdmin);
     const wantAll = req.query.all === "true";
     if (wantAll && !req.user?.isAdmin) {
       res.status(403).json({ error: "Chỉ quản trị viên mới được xem toàn bộ phiên đọc." });
       return;
     }
     const sessions = await listReadingSessions({
-      uid: getQueryStr(req.query.uid),
-      email: getQueryStr(req.query.email),
-      cccdNumber: getQueryStr(req.query.cccdNumber),
+      uid: isAdmin ? (getQueryStr(req.query.uid)) : req.user?.uid,
+      email: isAdmin ? getQueryStr(req.query.email) : req.user?.email ?? undefined,
+      cccdNumber: isAdmin ? getQueryStr(req.query.cccdNumber) : undefined,
       all: wantAll,
     });
     res.json({ status: "success", sessions });
@@ -118,7 +140,7 @@ sqlDbRouter.get("/reading-sessions", optionalAuth, async (req: AuthRequest, res:
   }
 });
 
-sqlDbRouter.post("/reading-sessions", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.post("/reading-sessions", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const payload =
       req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : null;
@@ -126,7 +148,13 @@ sqlDbRouter.post("/reading-sessions", optionalAuth, async (req: AuthRequest, res
       res.status(400).json({ error: "Thiếu dữ liệu phiên đọc." });
       return;
     }
-    const saved = await saveReadingCheckpoint(payload);
+    if (!(await canAccessReader(req, String(payload.uid ?? payload.userId ?? "").trim()))) {
+      res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
+      return;
+    }
+    const saved = await saveReadingCheckpoint(req.user?.isAdmin ? payload : {
+      ...payload, userEmail: req.user?.email ?? "", reassignedByAdmin: false,
+    });
     res.json({ status: "success", session: saved });
   } catch (err) {
     console.error("[SQL API] POST /reading-sessions failed:", err);
@@ -171,17 +199,18 @@ sqlDbRouter.delete(
 );
 
 // ===== PAPER READING SESSIONS =====
-sqlDbRouter.get("/paper-sessions", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.get("/paper-sessions", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    const isAdmin = Boolean(req.user?.isAdmin);
     const wantAll = req.query.all === "true";
     if (wantAll && !req.user?.isAdmin) {
       res.status(403).json({ error: "Chỉ quản trị viên mới được xem toàn bộ phiên đọc sách giấy." });
       return;
     }
     const sessions = await listPaperSessions({
-      uid: getQueryStr(req.query.uid),
-      email: getQueryStr(req.query.email),
-      cccdNumber: getQueryStr(req.query.cccdNumber),
+      uid: isAdmin ? (getQueryStr(req.query.uid)) : req.user?.uid,
+      email: isAdmin ? getQueryStr(req.query.email) : req.user?.email ?? undefined,
+      cccdNumber: isAdmin ? getQueryStr(req.query.cccdNumber) : undefined,
       all: wantAll,
     });
     res.json({ status: "success", sessions });
@@ -191,7 +220,7 @@ sqlDbRouter.get("/paper-sessions", optionalAuth, async (req: AuthRequest, res: R
   }
 });
 
-sqlDbRouter.post("/paper-sessions", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.post("/paper-sessions", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const payload =
       req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : null;
@@ -199,7 +228,13 @@ sqlDbRouter.post("/paper-sessions", optionalAuth, async (req: AuthRequest, res: 
       res.status(400).json({ error: "Thiếu dữ liệu phiên đọc sách giấy." });
       return;
     }
-    const saved = await upsertPaperSession(payload);
+    if (!(await canAccessReader(req, String(payload.uid ?? payload.userId ?? "").trim()))) {
+      res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
+      return;
+    }
+    const saved = await upsertPaperSession(req.user?.isAdmin ? payload : {
+      ...payload, studentEmail: req.user?.email ?? "", reassignedByAdmin: false,
+    }, !req.user?.isAdmin);
     if (saved.verificationPassed && Number(saved.durationMinutes) > 0) {
       await saveReadingCheckpoint({
         id: saved.id, uid: saved.uid, dateIso: saved.readingDate,
@@ -254,17 +289,18 @@ sqlDbRouter.delete(
 );
 
 // ===== READING JOURNALS =====
-sqlDbRouter.get("/reading-journals", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.get("/reading-journals", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    const isAdmin = Boolean(req.user?.isAdmin);
     const wantAll = req.query.all === "true";
     if (wantAll && !req.user?.isAdmin) {
       res.status(403).json({ error: "Chỉ quản trị viên mới được xem toàn bộ nhật ký đọc sách." });
       return;
     }
     const journals = await listReadingJournals({
-      userId: getQueryStr(req.query.userId) ?? getQueryStr(req.query.uid),
-      email: getQueryStr(req.query.email),
-      cccdNumber: getQueryStr(req.query.cccdNumber),
+      userId: isAdmin ? (getQueryStr(req.query.userId) ?? getQueryStr(req.query.uid)) : req.user?.uid,
+      email: isAdmin ? getQueryStr(req.query.email) : req.user?.email ?? undefined,
+      cccdNumber: isAdmin ? getQueryStr(req.query.cccdNumber) : undefined,
       all: wantAll,
     });
     res.json({ status: "success", journals });
@@ -274,7 +310,7 @@ sqlDbRouter.get("/reading-journals", optionalAuth, async (req: AuthRequest, res:
   }
 });
 
-sqlDbRouter.post("/reading-journals", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.post("/reading-journals", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const payload =
       req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : null;
@@ -282,13 +318,18 @@ sqlDbRouter.post("/reading-journals", optionalAuth, async (req: AuthRequest, res
       res.status(400).json({ error: "Thiếu nội dung nhật ký đọc sách." });
       return;
     }
+    if (!(await canAccessReader(req, String(payload.userId ?? payload.uid ?? "").trim()))) {
+      res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
+      return;
+    }
     const safePayload = { ...payload };
+    if (!req.user?.isAdmin) safePayload.userEmail = req.user?.email ?? "";
     if (!req.user?.isAdmin) {
       delete safePayload.adminRead;
       delete safePayload.adminNote;
       delete safePayload.reassignedByAdmin;
     }
-    const saved = await upsertReadingJournal(safePayload);
+    const saved = await upsertReadingJournal(safePayload, !req.user?.isAdmin);
     res.json({ status: "success", journal: saved });
   } catch (err) {
     console.error("[SQL API] POST /reading-journals failed:", err);
@@ -319,7 +360,7 @@ sqlDbRouter.patch(
 
 sqlDbRouter.delete(
   "/reading-journals/:id",
-  optionalAuth,
+  requireAuth,
   async (req: AuthRequest, res: Response) => {
     try {
       const id = String(req.params.id || "").trim();
@@ -328,13 +369,7 @@ sqlDbRouter.delete(
         res.json({ status: "success" });
         return;
       }
-      const isAdmin = Boolean(req.user?.isAdmin);
-      const isOwner = Boolean(req.user?.uid && existing.userId === req.user.uid);
-      const queryUid = getQueryStr(req.query.userId);
-      const isKhktOwner = Boolean(
-        queryUid && queryUid.startsWith("khkt-cccd-") && existing.userId === queryUid
-      );
-      if (!isAdmin && !isOwner && !isKhktOwner) {
+      if (!(await canAccessReader(req, String(existing.userId || "")))) {
         res.status(403).json({ error: "Bạn không có quyền xóa nhật ký này." });
         return;
       }
@@ -348,8 +383,13 @@ sqlDbRouter.delete(
 );
 
 // ===== KHKT REGISTRATIONS =====
-sqlDbRouter.get("/registrations", optionalAuth, async (req: AuthRequest, res: Response) => {
+sqlDbRouter.get("/registrations", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    if (!req.user?.isAdmin) {
+      const registrations = await listRegistrations({ uid: req.user?.uid, email: req.user?.email ?? undefined });
+      res.json({ status: "success", registrations });
+      return;
+    }
     const cccdNumber = getQueryStr(req.query.cccdNumber);
     const uid = getQueryStr(req.query.uid);
     const email = getQueryStr(req.query.email);
@@ -378,7 +418,9 @@ sqlDbRouter.post("/registrations", optionalAuth, async (req: AuthRequest, res: R
       res.status(400).json({ error: "Thiếu thông tin đăng ký." });
       return;
     }
-    const saved = await upsertRegistration(payload);
+    const saved = await upsertRegistration(req.user?.isAdmin ? payload : {
+      ...payload, uid: req.user?.uid ?? "", status: "pending",
+    }, !req.user?.isAdmin);
     res.json({ status: "success", registration: saved });
   } catch (err) {
     console.error("[SQL API] POST /registrations failed:", err);
@@ -467,12 +509,16 @@ sqlDbRouter.delete(
 // ===== READING PROGRESS =====
 sqlDbRouter.get(
   "/reading-progress/:uid",
-  optionalAuth,
+  requireAuth,
   async (req: AuthRequest, res: Response) => {
     try {
       const uid = String(req.params.uid || "").trim();
       if (!uid) {
         res.status(400).json({ error: "Thiếu mã người dùng." });
+        return;
+      }
+      if (!(await canAccessReader(req, uid))) {
+        res.status(403).json({ error: "Bạn không có quyền tải tiến độ của tài khoản này." });
         return;
       }
       const items = await listReadingProgressByUid(uid);
@@ -486,13 +532,17 @@ sqlDbRouter.get(
 
 sqlDbRouter.put(
   "/reading-progress/:uid/:bookId",
-  optionalAuth,
+  requireAuth,
   async (req: AuthRequest, res: Response) => {
     try {
       const uid = String(req.params.uid || "").trim();
       const bookId = String(req.params.bookId || "").trim();
       if (!uid || !bookId) {
         res.status(400).json({ error: "Thiếu thông tin người dùng hoặc sách." });
+        return;
+      }
+      if (!(await canAccessReader(req, uid))) {
+        res.status(403).json({ error: "Bạn không có quyền lưu tiến độ của tài khoản này." });
         return;
       }
       const payload =
