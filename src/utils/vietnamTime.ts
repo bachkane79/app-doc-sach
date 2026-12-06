@@ -83,6 +83,18 @@ export function getVietnamWeekDays(
   }));
 }
 
+export function getStoredVietnamWeekMinutes(
+  minutes: number | undefined,
+  savedDate: string,
+  weekStart: string,
+  today: string
+): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(savedDate) || savedDate < weekStart || savedDate > today) {
+    return 0;
+  }
+  return Number.isFinite(minutes) ? Math.max(0, Number(minutes)) : 0;
+}
+
 export function formatVietnamDateTimeLabel(input?: Date | number): string {
   const date = toValidDate(input);
   const datePart = date.toLocaleDateString("vi-VN", { timeZone: VIETNAM_TIME_ZONE });

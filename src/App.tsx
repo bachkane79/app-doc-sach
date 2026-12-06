@@ -67,7 +67,7 @@ import { saveStudentReadingJournal } from "./services/readingJournalService";
 import { Lock, ShieldCheck, LogIn, RefreshCw, AlertCircle, X, Copy, Check } from "lucide-react";
 import { safeSetLocalStorage } from "./firebase";
 import { buildAuthHeaders, sqlApiClient, getStoredAuthHeader } from "./services/sqlApiClient";
-import { formatVietnamDateTimeLabel, getVietnamWeekDays } from "./utils/vietnamTime";
+import { formatVietnamDateTimeLabel, getStoredVietnamWeekMinutes, getVietnamWeekDays } from "./utils/vietnamTime";
 import BookLibrary from "./components/BookLibrary";
 import {
   ExternalWebLinkReader,
@@ -607,12 +607,11 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
     (minToday >= minStreakMinutesForDate(todayStr) ? todayStr : "")
   ).trim();
   const totalSecondsToday =
-    isSameDay || minToday > 0
-      ? Math.max(Math.round(Number(base.totalSecondsToday) || 0), minToday * 60)
-      : 0;
+    Math.max(isSameDay ? Math.round(Number(base.totalSecondsToday) || 0) : 0, minToday * 60);
 
   let calendarWeekMinutes = 0;
-  for (const dayItem of getVietnamWeekDays()) {
+  const weekDays = getVietnamWeekDays();
+  for (const dayItem of weekDays) {
     const dayKey = dayItem.dateStr;
     calendarWeekMinutes += Math.max(
       Number(base.dailyHistory?.[dayKey]) || 0,
@@ -620,7 +619,10 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
       dayKey === todayStr ? minToday : 0
     );
   }
-  const cleanWeekMinutes = Math.min(minWeek, Math.max(minToday, calendarWeekMinutes));
+  const storedWeekMinutes = getStoredVietnamWeekMinutes(
+    base.totalMinutesWeek, savedLastDate, weekDays[0].dateStr, todayStr
+  );
+  const cleanWeekMinutes = Math.min(minWeek, Math.max(minToday, calendarWeekMinutes, storedWeekMinutes));
 
   return {
     ...base,
@@ -3285,6 +3287,8 @@ function AppContent() {
       let maxStatsCurrentStreak = 0;
       let maxStatsLongestStreak = 0;
       let maxMinutesTodayFromDoc = 0;
+      let maxWeekMinutesFromDoc = 0;
+      const weekDays = getVietnamWeekDays();
       let maxPagesTodayFromDoc = 0;
       let latestReadDate = "";
       let newestAdminOverride: any = null;
@@ -3378,6 +3382,15 @@ function AppContent() {
 
         if (cloudStatsRaw) {
           baseCloudStatsRaw = { ...baseCloudStatsRaw, ...cloudStatsRaw };
+          maxWeekMinutesFromDoc = Math.max(
+            maxWeekMinutesFromDoc,
+            getStoredVietnamWeekMinutes(
+              cloudStatsRaw.totalMinutesWeek,
+              cloudStatsRaw.lastReadDate || cloudStatsRaw.lastSessionDate || "",
+              weekDays[0].dateStr,
+              todayStr
+            )
+          );
           const sMins = Math.max(
             extractSafeStudentTotal(cloudStatsRaw.totalMinutes),
             extractSafeStudentTotal(cloudStatsRaw.totalMinutesRead),
@@ -3771,7 +3784,7 @@ function AppContent() {
       });
 
       let calendarCloudWeekMinutes = 0;
-      for (const dayItem of getVietnamWeekDays()) {
+      for (const dayItem of weekDays) {
         const dKey = dayItem.dateStr;
         calendarCloudWeekMinutes += Math.max(
           Number(mergedDailyHistory[dKey]) || 0,
@@ -3781,7 +3794,7 @@ function AppContent() {
       }
       const resolvedCloudWeekMinutes = Math.min(
         finalCloudTotalMinutes,
-        Math.max(cloudMinutesToday, calendarCloudWeekMinutes)
+        Math.max(cloudMinutesToday, calendarCloudWeekMinutes, maxWeekMinutesFromDoc)
       );
       const resolvedCloudLastReadDate =
         latestQualifiedDate ||
@@ -5443,8 +5456,12 @@ function AppContent() {
         );
         const nextTotalPages = Math.max(prevTotalPages + localDeltaPages, nextPagesToday);
 
+        const priorWeekMinutes = getStoredVietnamWeekMinutes(
+          prev.totalMinutesWeek, savedLastDate, getVietnamWeekDays()[0].dateStr, todayIso
+        );
         const nextStats: ReadingStats = sanitizeReadingStatsObject({
           ...prev,
+          totalMinutesWeek: priorWeekMinutes,
           totalMinutes: nextTotalMinutes,
           totalMinutesRead: nextTotalMinutes,
           totalMinutesToday: nextMinutesToday,

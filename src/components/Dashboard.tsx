@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { Book, ReadingStats, StudentExperimentRegistration } from "../types";
-import { getVietnamWeekDays } from "../utils/vietnamTime";
+import { getStoredVietnamWeekMinutes, getVietnamWeekDays } from "../utils/vietnamTime";
 import {
   BookOpen,
   Upload,
@@ -703,30 +703,27 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
     });
   }, [combinedBooks, searchQuery, selectedCategory, selectedSpecialFilter]);
 
-  const weeklyChartData = useMemo(() => {
-    const todayMins = Math.max(0, stats?.totalMinutesToday ?? readingMinutesToday ?? 0);
-    return getVietnamWeekDays().map(({ day, dateStr, isToday }) => {
-      const historyMins = Math.max(
-        0,
-        Number(stats?.readingHistoryByDate?.[dateStr]?.minutes) || 0,
-        Number(stats?.dailyHistory?.[dateStr]) || 0
-      );
-      const minutes = isToday ? Math.max(historyMins, todayMins) : historyMins;
-      return {
-        day,
-        minutes,
-      };
-    });
-  }, [stats?.totalMinutesToday, stats?.readingHistoryByDate, stats?.dailyHistory, readingMinutesToday]);
+  const weekDays = getVietnamWeekDays();
+  const today = weekDays.find((day) => day.isToday)!.dateStr;
+  const weeklyChartData = weekDays.map(({ day, dateStr, isToday }) => {
+    const minutes = Math.max(
+      0,
+      Number(stats?.readingHistoryByDate?.[dateStr]?.minutes) || 0,
+      Number(stats?.dailyHistory?.[dateStr]) || 0,
+      isToday ? stats?.totalMinutesToday ?? readingMinutesToday : 0
+    );
+    return { day, minutes };
+  });
 
-  // Stats display values: Hiển thị số liệu thực tế của từng tài khoản (mặc định là 0 cho tài khoản mới / tài khoản khách)
-  const weeklyChartSum = weeklyChartData.reduce((sum, item) => sum + item.minutes, 0);
-  const hasAnyDailyMap =
-    Object.keys(stats?.dailyHistory || {}).length > 0 ||
-    Object.keys(stats?.readingHistoryByDate || {}).length > 0;
-  const displayMinutesWeek = hasAnyDailyMap
-    ? weeklyChartSum
-    : Math.max(0, stats?.totalMinutesWeek ?? readingMinutesToday ?? weeklyChartSum);
+  const displayMinutesWeek = Math.max(
+    weeklyChartData.reduce((sum, item) => sum + item.minutes, 0),
+    getStoredVietnamWeekMinutes(
+      stats?.totalMinutesWeek,
+      stats?.lastReadDate || stats?.lastSessionDate || "",
+      weekDays[0].dateStr,
+      today
+    )
+  );
 
   const rawCompletedBooks =
     stats?.totalBooksFinished ?? books.filter((b) => b.progressPercentage >= 100).length;

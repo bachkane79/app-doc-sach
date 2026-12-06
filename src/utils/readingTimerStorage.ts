@@ -6,7 +6,7 @@ import {
   minStreakMinutesForDate,
 } from "./activeReadingTime";
 import { isStreakUnbrokenAsOf } from "./sessionStreak";
-import { getVietnamWeekDays, shiftVietnamDateKey } from "./vietnamTime";
+import { getStoredVietnamWeekMinutes, getVietnamWeekDays, shiftVietnamDateKey } from "./vietnamTime";
 
 export const READING_TIMER_SESSION_KEY = "readplus_active_reading_timer_v1";
 export const PENDING_UNLOAD_SESSIONS_KEY = "readplus_pending_unload_sessions_v1";
@@ -1331,6 +1331,8 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
     const combinedHistoryByDate: Record<string, { minutes: number; pages: number }> = {};
     let maxMinsToday = 0;
     let maxMinsWeek = 0;
+    let maxLifetimeMinutes = 0;
+    const weekStart = getVietnamWeekDays()[0].dateStr;
     let maxSecsToday = 0;
     let maxPagesToday = 0;
     let maxPagesWeek = 0;
@@ -1342,7 +1344,12 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
 
     for (const st of legacyStatsCandidates) {
       const mToday = Number(st.totalMinutesToday || st.minutesToday) || 0;
-      const mWeek = Number(st.totalMinutesWeek || st.totalMinutes || st.readingTime) || 0;
+      const lifetimeMinutes = Math.max(
+        Number(st.totalMinutes) || 0,
+        Number(st.totalMinutesRead) || 0,
+        Number(st.totalMinutesWeek) || 0,
+        Number(st.readingTime) || 0
+      );
       const sToday = Number(st.totalSecondsToday) || 0;
       const pToday = Number(st.totalPagesToday || st.pagesToday) || 0;
       const pWeek = Number(st.totalPagesWeek) || 0;
@@ -1352,10 +1359,18 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
       const lStreak = Number(st.longestStreak || st.maxStreak) || 0;
       const rDate = String(st.lastReadDate || st.lastSessionDate || "").slice(0, 10);
 
-      if (mToday > 0 && mToday < 300) maxMinsToday = Math.max(maxMinsToday, Math.round(mToday));
-      if (mWeek > 0 && mWeek < 3000) maxMinsWeek = Math.max(maxMinsWeek, Math.round(mWeek));
-      if (sToday > 0 && sToday < 18000) maxSecsToday = Math.max(maxSecsToday, Math.round(sToday));
-      if (pToday > 0 && pToday < 1000) maxPagesToday = Math.max(maxPagesToday, Math.round(pToday));
+      if (rDate === todayStr) {
+        if (mToday > 0 && mToday < 300) maxMinsToday = Math.max(maxMinsToday, Math.round(mToday));
+        if (sToday > 0 && sToday < 18000) maxSecsToday = Math.max(maxSecsToday, Math.round(sToday));
+        if (pToday > 0 && pToday < 1000) maxPagesToday = Math.max(maxPagesToday, Math.round(pToday));
+      }
+      if (Number.isFinite(lifetimeMinutes)) {
+        maxLifetimeMinutes = Math.max(maxLifetimeMinutes, Math.round(lifetimeMinutes));
+      }
+      maxMinsWeek = Math.max(
+        maxMinsWeek,
+        getStoredVietnamWeekMinutes(Number(st.totalMinutesWeek), rDate, weekStart, todayStr)
+      );
       if (pWeek > 0 && pWeek < 3000) maxPagesWeek = Math.max(maxPagesWeek, Math.round(pWeek));
       if (pRead > 0 && pRead < 10000) maxPagesRead = Math.max(maxPagesRead, Math.round(pRead));
       if (bFin > 0 && bFin < 500) maxBooksFinished = Math.max(maxBooksFinished, Math.round(bFin));
@@ -1405,7 +1420,12 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
       Number(existingParsedStats.totalMinutesWeek) || 0
     );
 
-    maxMinsWeek = Math.max(existingStoredMinutes, maxMinsWeek, maxMinsToday, sumHistoryMinutes);
+    const datedWeekMinutes = Object.entries(combinedHistoryByDate).reduce(
+      (sum, [date, item]) => sum + getStoredVietnamWeekMinutes(item.minutes, date, weekStart, todayStr),
+      0
+    );
+    maxMinsWeek = Math.max(maxMinsWeek, maxMinsToday, datedWeekMinutes);
+    const totalMinutes = Math.max(existingStoredMinutes, maxLifetimeMinutes, maxMinsWeek, sumHistoryMinutes);
     maxPagesRead = Math.max(maxPagesRead, maxPagesToday, sumHistoryPages);
     maxPagesWeek = Math.max(maxPagesWeek, maxPagesToday, sumHistoryPages);
     maxCurrentStreak = Math.max(maxCurrentStreak, maxLongestStreak, historyDatesCount);
@@ -1413,8 +1433,8 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
 
     mergedStats = {
       ...existingParsedStats,
-      totalMinutes: maxMinsWeek,
-      totalMinutesRead: maxMinsWeek,
+      totalMinutes,
+      totalMinutesRead: totalMinutes,
       totalMinutesToday: maxMinsToday,
       totalMinutesWeek: maxMinsWeek,
       totalSecondsToday: Math.max(maxSecsToday, maxMinsToday * 60),
@@ -1424,8 +1444,8 @@ export function scanAndMergeAllLegacyLocalStorageData(activeUserId?: string): {
       totalBooksFinished: maxBooksFinished,
       currentStreak: maxCurrentStreak,
       longestStreak: maxLongestStreak,
-      lastReadDate: latestReadDate || (maxCurrentStreak > 0 ? todayStr : ""),
-      lastSessionDate: latestReadDate || (maxCurrentStreak > 0 ? todayStr : ""),
+      lastReadDate: latestReadDate,
+      lastSessionDate: latestReadDate,
       readingHistoryByDate: combinedHistoryByDate,
     };
 
@@ -1823,7 +1843,10 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
 
     const prevCurrentStreak = Math.max(0, Math.round(Number(savedStats.currentStreak) || 0));
     const prevLongestStreak = Math.max(0, Math.round(Number(savedStats.longestStreak) || 0));
+    const savedLastRead = String(savedStats.lastReadDate || savedStats.lastSessionDate || "").trim();
+    const savedStatsAreFromToday = savedLastRead === todayStr;
     const prevMinsToday =
+      savedStatsAreFromToday &&
       Number(savedStats.totalMinutesToday) > 0 && Number(savedStats.totalMinutesToday) < 300
         ? Math.round(Number(savedStats.totalMinutesToday))
         : 0;
@@ -1835,6 +1858,7 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
         : 0
     );
     const prevPagesToday =
+      savedStatsAreFromToday &&
       Number(savedStats.totalPagesToday) > 0 && Number(savedStats.totalPagesToday) < 1000
         ? Math.round(Number(savedStats.totalPagesToday))
         : 0;
@@ -1843,7 +1867,12 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
         ? Math.round(Number(savedStats.totalPagesRead))
         : 0;
 
-    const restoredMinsToday = Math.max(prevMinsToday, sessionMinsToday);
+    const restoredMinsToday = Math.max(
+      prevMinsToday,
+      sessionMinsToday,
+      Number(dailyHistoryMap[todayStr]) || 0,
+      Number(historyByDate[todayStr]?.minutes) || 0
+    );
     const restoredTotalAllTime = Math.max(
       prevMinsAllTime,
       restoredMinsToday,
@@ -1892,7 +1921,6 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
         ? countBack(yesterdayStr)
         : 0;
 
-    const savedLastRead = String(savedStats.lastReadDate || savedStats.lastSessionDate || "").trim();
     const preservedPrevStreak = isStreakUnbrokenAsOf(savedLastRead, todayStr)
       ? prevCurrentStreak
       : 0;
@@ -1900,7 +1928,8 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
     const nextLongest = Math.max(prevLongestStreak, nextStreak);
 
     let calendarWeekMins = 0;
-    for (const dayItem of getVietnamWeekDays()) {
+    const weekDays = getVietnamWeekDays();
+    for (const dayItem of weekDays) {
       const dKey = dayItem.dateStr;
       calendarWeekMins += Math.max(
         Number(dailyHistoryMap[dKey]) || 0,
@@ -1910,7 +1939,13 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
     }
     const restoredMinsWeek = Math.min(
       restoredTotalAllTime,
-      Math.max(restoredMinsToday, calendarWeekMins)
+      Math.max(
+        restoredMinsToday,
+        calendarWeekMins,
+        getStoredVietnamWeekMinutes(
+          Number(savedStats.totalMinutesWeek), savedLastRead, weekDays[0].dateStr, todayStr
+        )
+      )
     );
 
     const hasEverRead =
@@ -1941,7 +1976,7 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
       totalMinutesToday: restoredMinsToday,
       totalMinutesWeek: restoredMinsWeek,
       totalSecondsToday: Math.max(
-        Number(savedStats.totalSecondsToday) || 0,
+        savedStatsAreFromToday ? Number(savedStats.totalSecondsToday) || 0 : 0,
         restoredMinsToday * 60
       ),
       totalPagesToday: restoredPagesToday,
