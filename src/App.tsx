@@ -1,5 +1,8 @@
 import { preserveUnbrokenStreak, sessionStreakFloor } from "./utils/sessionStreak";
-import { MIN_STREAK_MINUTES_PER_DAY } from "./utils/activeReadingTime";
+import {
+  MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
+} from "./utils/activeReadingTime";
 import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from "react";
 import {
   Book,
@@ -63,7 +66,7 @@ import { saveStudentReadingJournal } from "./services/readingJournalService";
 import { Lock, ShieldCheck, LogIn, RefreshCw, AlertCircle, X, Copy, Check } from "lucide-react";
 import { safeSetLocalStorage } from "./firebase";
 import { sqlApiClient, getStoredAuthHeader } from "./services/sqlApiClient";
-import { formatVietnamDateTimeLabel, shiftVietnamDateKey } from "./utils/vietnamTime";
+import { formatVietnamDateTimeLabel, getVietnamWeekDays } from "./utils/vietnamTime";
 import BookLibrary from "./components/BookLibrary";
 import {
   ExternalWebLinkReader,
@@ -505,9 +508,12 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
   const savedLastDate = (base.lastReadDate || base.lastSessionDate || "").trim();
   const isSameDay = savedLastDate === todayStr;
   const todayHistory = base.readingHistoryByDate?.[todayStr];
+  const todayRecordedMinutes = cleanMinutes(
+    Math.max(Number(todayHistory?.minutes) || 0, Number(base.dailyHistory?.[todayStr]) || 0)
+  );
   const minToday = isSameDay
-    ? cleanMinutes(base.totalMinutesToday)
-    : cleanMinutes(todayHistory?.minutes ?? base.dailyHistory?.[todayStr] ?? 0);
+    ? Math.max(cleanMinutes(base.totalMinutesToday), todayRecordedMinutes)
+    : todayRecordedMinutes;
   const hasAdminOverride = Boolean(
     base.adminOverride &&
       typeof base.adminOverride.totalMinutes === "number" &&
@@ -525,7 +531,10 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
         cleanMinutes(base.totalMinutesRead)
       );
   const pagesToday = isSameDay
-    ? cleanPages(base.totalPagesToday, minToday)
+    ? Math.max(
+        cleanPages(base.totalPagesToday, minToday),
+        cleanPages(todayHistory?.pages ?? 0, minToday)
+      )
     : cleanPages(todayHistory?.pages ?? 0, minToday);
   const pagesRead = hasAdminOverride
     ? Math.max(
@@ -540,10 +549,12 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
   const pagesWeek = pagesRead;
 
   const historyDates = Object.keys(base.readingHistoryByDate || {}).filter(
-    (k) => (Number(base.readingHistoryByDate?.[k]?.minutes) || 0) >= MIN_STREAK_MINUTES_PER_DAY
+    (k) =>
+      (Number(base.readingHistoryByDate?.[k]?.minutes) || 0) >=
+      minStreakMinutesForDate(getVietnamDateKey(k))
   );
   const dailyDates = Object.keys(base.dailyHistory || {}).filter(
-    (k) => (Number(base.dailyHistory?.[k]) || 0) >= MIN_STREAK_MINUTES_PER_DAY
+    (k) => (Number(base.dailyHistory?.[k]) || 0) >= minStreakMinutesForDate(getVietnamDateKey(k))
   );
   const activeDatesSet = new Set<string>([
     ...historyDates.map((d) => getVietnamDateKey(d)),
@@ -552,19 +563,20 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
       ? base.activeDates
           .map((d) => getVietnamDateKey(d))
           .filter((d) => {
+            const minReq = minStreakMinutesForDate(d);
             const explicitDaily = base.dailyHistory?.[d];
             const explicitHist = base.readingHistoryByDate?.[d]?.minutes;
-            if (explicitDaily !== undefined && Number(explicitDaily) < MIN_STREAK_MINUTES_PER_DAY) {
+            if (explicitDaily !== undefined && Number(explicitDaily) < minReq) {
               return false;
             }
-            if (explicitHist !== undefined && Number(explicitHist) < MIN_STREAK_MINUTES_PER_DAY) {
+            if (explicitHist !== undefined && Number(explicitHist) < minReq) {
               return false;
             }
             return true;
           })
       : []),
   ]);
-  if (minToday >= MIN_STREAK_MINUTES_PER_DAY) {
+  if (minToday >= minStreakMinutesForDate(todayStr)) {
     activeDatesSet.add(todayStr);
   }
 
@@ -591,27 +603,23 @@ function sanitizeReadingStatsObject(raw: Partial<ReadingStats> | null | undefine
   );
   const normalizedLastReadDate = (
     savedLastDate ||
-    (minToday >= MIN_STREAK_MINUTES_PER_DAY ? todayStr : "")
+    (minToday >= minStreakMinutesForDate(todayStr) ? todayStr : "")
   ).trim();
-  const totalSecondsToday = isSameDay
-    ? Math.max(0, Math.round(Number(base.totalSecondsToday) || 0))
-    : minToday * 60;
+  const totalSecondsToday =
+    isSameDay || minToday > 0
+      ? Math.max(Math.round(Number(base.totalSecondsToday) || 0), minToday * 60)
+      : 0;
 
-  let rolling7DayMinutes = minToday;
-  for (let i = 0; i < 7; i += 1) {
-    const dayKey = shiftVietnamDateKey(todayStr, -i);
-    const dayMin = Math.max(
+  let calendarWeekMinutes = 0;
+  for (const dayItem of getVietnamWeekDays()) {
+    const dayKey = dayItem.dateStr;
+    calendarWeekMinutes += Math.max(
       Number(base.dailyHistory?.[dayKey]) || 0,
       Number(base.readingHistoryByDate?.[dayKey]?.minutes) || 0,
       dayKey === todayStr ? minToday : 0
     );
-    if (dayKey !== todayStr) {
-      rolling7DayMinutes += dayMin;
-    } else {
-      rolling7DayMinutes = Math.max(rolling7DayMinutes, dayMin);
-    }
   }
-  const cleanWeekMinutes = Math.min(minWeek, Math.max(minToday, rolling7DayMinutes));
+  const cleanWeekMinutes = Math.min(minWeek, Math.max(minToday, calendarWeekMinutes));
 
   return {
     ...base,
@@ -739,16 +747,20 @@ function applyReadingSessionToStats(
     nextStreak = Math.max(prevCurrentStreak, manualRecoveredStreak);
     nextLastReadDate = todayStr;
   } else if (effectiveMinutesAdded > 0 || effectivePagesAdded > 0) {
+    const requiredForDate = (dKey: string): number =>
+      dKey !== todayStr && typeof minStreakMinutesForDate === "function"
+        ? minStreakMinutesForDate(dKey)
+        : minStreakThreshold;
     const candidateHistoryDates = new Set<string>([
       ...(prev.activeDates || []).filter((dKey) => {
         const dMin = updatedDailyHistory[dKey] ?? updatedHistory[dKey]?.minutes;
-        return dMin === undefined || Number(dMin) >= minStreakThreshold;
+        return dMin === undefined || Number(dMin) >= requiredForDate(dKey);
       }),
       ...Object.keys(updatedHistory).filter(
-        (dKey) => (Number(updatedHistory[dKey]?.minutes) || 0) >= minStreakThreshold
+        (dKey) => (Number(updatedHistory[dKey]?.minutes) || 0) >= requiredForDate(dKey)
       ),
       ...Object.keys(updatedDailyHistory).filter(
-        (dKey) => (Number(updatedDailyHistory[dKey]) || 0) >= minStreakThreshold
+        (dKey) => (Number(updatedDailyHistory[dKey]) || 0) >= requiredForDate(dKey)
       ),
     ]);
     const computedConsecutiveStreak = calculateStreak({
@@ -769,7 +781,7 @@ function applyReadingSessionToStats(
       bridgedSet
     );
     nextStreak = Math.max(computedConsecutiveStreak, floorStreak);
-    if (nextTargetDateMinutes >= minStreakThreshold) {
+    if (nextTargetDateMinutes >= requiredForDate(targetDateStr)) {
       nextLastReadDate = savedLastDate > targetDateStr ? savedLastDate : targetDateStr;
     } else if (nextStreak === 0) {
       nextLastReadDate = savedLastDate;
@@ -799,17 +811,17 @@ function applyReadingSessionToStats(
   );
 
   let nextWeekMinutes = nextMinutesToday;
-  if (typeof shiftVietnamDateKey === "function") {
-    let rolling = 0;
-    for (let i = 0; i < 7; i += 1) {
-      const dayKey = shiftVietnamDateKey(todayStr, -i);
-      rolling += Math.max(
+  if (typeof getVietnamWeekDays === "function") {
+    let calendarWeek = 0;
+    for (const dayItem of getVietnamWeekDays()) {
+      const dayKey = dayItem.dateStr;
+      calendarWeek += Math.max(
         Number(updatedDailyHistory[dayKey]) || 0,
         Number(updatedHistory[dayKey]?.minutes) || 0,
         dayKey === todayStr ? nextMinutesToday : 0
       );
     }
-    nextWeekMinutes = Math.min(nextTotalMinutes, Math.max(nextMinutesToday, rolling));
+    nextWeekMinutes = Math.min(nextTotalMinutes, Math.max(nextMinutesToday, calendarWeek));
   }
 
   const nextStats: ReadingStats = {
@@ -1012,40 +1024,51 @@ function recoverAccountReadingStatsAndStreak(
     booksProgressPages
   );
 
-  const hasAnyReadingEvidence =
-    recoveredMinutesToday > 0 ||
-    recoveredMinutesWeek > 0 ||
-    recoveredPagesRead > 0 ||
-    (Number(baseStats.longestStreak) || 0) > 0 ||
-    (Number(baseStats.currentStreak) || 0) > 0 ||
-    distinctSessionDates.size > 0;
-
-  // Khôi phục chuỗi ngày đọc (Streak Freeze / Recovery) nếu người dùng đã từng đọc sách
-  let recoveredStreak = hasAnyReadingEvidence
-    ? Math.max(
-        1,
-        Number(baseStats.currentStreak) || 0,
-        Number(baseStats.longestStreak) || 0,
-        distinctSessionDates.size
-      )
-    : Math.max(0, Number(baseStats.currentStreak) || 0);
-
-  if (
-    hasAnyReadingEvidence &&
-    (recoveredMinutesToday > 0 || recoveredPagesToday > 0) &&
-    baseStats.lastReadDate &&
-    baseStats.lastReadDate !== todayStr
-  ) {
-    recoveredStreak = Math.max(recoveredStreak + 1, distinctSessionDates.size);
+  const recoveredDailyHistory: Record<string, number> = {
+    ...(baseStats.dailyHistory || {}),
+  };
+  for (const [dKey, val] of Object.entries(historyMap)) {
+    const m = Math.max(0, Math.round(Number(val?.minutes) || 0));
+    if (m > 0) {
+      recoveredDailyHistory[dKey] = Math.max(recoveredDailyHistory[dKey] || 0, m);
+    }
   }
+  if (recoveredMinutesToday > 0) {
+    recoveredDailyHistory[todayStr] = Math.max(
+      recoveredDailyHistory[todayStr] || 0,
+      recoveredMinutesToday
+    );
+  }
+
+  const qualifiedRecoveredDates = Object.keys(recoveredDailyHistory).filter(
+    (dKey) => (Number(recoveredDailyHistory[dKey]) || 0) >= minStreakMinutesForDate(dKey)
+  );
+  const recoveredStreak = calculateStreak({
+    activeDateKeys: qualifiedRecoveredDates,
+    dailyHistory: recoveredDailyHistory,
+    bridgedOutageDates: baseStats.bridgedOutageDates,
+    todayKey: todayStr,
+    lastReadDate: baseStats.lastReadDate || null,
+    manualStreakBase: baseStats.manualStreakBase || null,
+    adminOverride: baseStats.adminOverride || null,
+    fallbackStreak: Number(baseStats.currentStreak) || 0,
+  });
 
   const recoveredLongestStreak = Math.max(
     Number(baseStats.longestStreak) || 0,
     recoveredStreak
   );
+  const recoveredLastReadDate =
+    recoveredMinutesToday >= minStreakMinutesForDate(todayStr)
+      ? baseStats.lastReadDate && baseStats.lastReadDate > todayStr
+        ? baseStats.lastReadDate
+        : todayStr
+      : baseStats.lastReadDate || "";
 
   return sanitizeReadingStatsObject({
     ...baseStats,
+    totalMinutes: recoveredMinutesWeek,
+    totalMinutesRead: recoveredMinutesWeek,
     totalMinutesToday: recoveredMinutesToday,
     totalMinutesWeek: recoveredMinutesWeek,
     totalPagesToday: recoveredPagesToday,
@@ -1053,10 +1076,9 @@ function recoverAccountReadingStatsAndStreak(
     totalPagesRead: recoveredPagesRead,
     currentStreak: recoveredStreak,
     longestStreak: recoveredLongestStreak,
-    lastReadDate:
-      baseStats.lastReadDate || (hasAnyReadingEvidence ? todayStr : ""),
-    lastSessionDate:
-      baseStats.lastSessionDate || (hasAnyReadingEvidence ? todayStr : ""),
+    lastReadDate: recoveredLastReadDate,
+    lastSessionDate: recoveredLastReadDate,
+    dailyHistory: recoveredDailyHistory,
     readingHistoryByDate: historyMap,
   });
 }
@@ -1064,12 +1086,12 @@ function recoverAccountReadingStatsAndStreak(
 const INITIAL_CHALLENGES: ReadingChallenge[] = [
   {
     id: "c-1",
-    title: "Đọc 10 phút mỗi ngày",
-    target: 10,
+    title: "Đọc 20 phút mỗi ngày",
+    target: 20,
     current: 0,
     unit: "phút",
     iconName: "clock",
-    description: "Duy trì thói quen đọc sách tối thiểu 10 phút mỗi ngày để nuôi dưỡng tư duy và ngôn ngữ",
+    description: "Duy trì thói quen đọc sách tối thiểu 20 phút mỗi ngày để giữ chuỗi đọc và phát triển tư duy",
     completed: false,
   },
   {
@@ -3394,7 +3416,9 @@ function AppContent() {
 
           if (
             cloudStatsRaw.lastReadDate === todayStr ||
-            data.lastReadDate === todayStr
+            data.lastReadDate === todayStr ||
+            (Number(cloudStatsRaw.dailyHistory?.[todayStr]) || 0) > 0 ||
+            (Number(cloudStatsRaw.readingHistoryByDate?.[todayStr]?.minutes) || 0) > 0
           ) {
             maxMinutesTodayFromDoc = Math.max(
               maxMinutesTodayFromDoc,
@@ -3730,7 +3754,7 @@ function AppContent() {
             );
 
       const activeHistoryDates = Object.keys(mergedDailyHistory).filter(
-        (k) => (Number(mergedDailyHistory[k]) || 0) >= MIN_STREAK_MINUTES_PER_DAY
+        (k) => (Number(mergedDailyHistory[k]) || 0) >= minStreakMinutesForDate(k)
       );
       const qualifiedSortedDates = [...activeHistoryDates].sort();
       const latestQualifiedDate =
@@ -3755,30 +3779,23 @@ function AppContent() {
         ),
       });
 
-      let rollingCloudWeekMinutes = cloudMinutesToday;
-      for (let i = 0; i < 7; i += 1) {
-        const dKey = shiftVietnamDateKey(todayStr, -i);
-        if (dKey !== todayStr) {
-          rollingCloudWeekMinutes += Math.max(
-            Number(mergedDailyHistory[dKey]) || 0,
-            Number(cloudHistory[dKey]?.minutes) || 0
-          );
-        } else {
-          rollingCloudWeekMinutes = Math.max(
-            rollingCloudWeekMinutes,
-            Number(mergedDailyHistory[dKey]) || 0,
-            Number(cloudHistory[dKey]?.minutes) || 0
-          );
-        }
+      let calendarCloudWeekMinutes = 0;
+      for (const dayItem of getVietnamWeekDays()) {
+        const dKey = dayItem.dateStr;
+        calendarCloudWeekMinutes += Math.max(
+          Number(mergedDailyHistory[dKey]) || 0,
+          Number(cloudHistory[dKey]?.minutes) || 0,
+          dKey === todayStr ? cloudMinutesToday : 0
+        );
       }
       const resolvedCloudWeekMinutes = Math.min(
         finalCloudTotalMinutes,
-        Math.max(cloudMinutesToday, rollingCloudWeekMinutes)
+        Math.max(cloudMinutesToday, calendarCloudWeekMinutes)
       );
       const resolvedCloudLastReadDate =
         latestQualifiedDate ||
         savedBaseLastReadDate ||
-        (cloudMinutesToday >= MIN_STREAK_MINUTES_PER_DAY ? todayStr : "");
+        (cloudMinutesToday >= minStreakMinutesForDate(todayStr) ? todayStr : "");
 
       const cleanCloudStats = sanitizeReadingStatsObject({
         ...baseCloudStatsRaw,
@@ -4966,13 +4983,28 @@ function AppContent() {
 
   // Memoized reading time handlers to prevent re-render loops
   const handleReadingTimeChange = useCallback((minutes: number) => {
+    const todayStr = getLocalTodayDateStr();
+    const safeMinutes = Math.max(0, Math.round(Number(minutes) || 0));
     setStats((prev) => {
-      if (prev.totalMinutesToday === minutes) return prev;
-      const diff = Math.max(0, minutes - prev.totalMinutesToday);
+      if (prev.totalMinutesToday === safeMinutes) return prev;
+      const diff = Math.max(0, safeMinutes - (Number(prev.totalMinutesToday) || 0));
+      const prevHistEntry = prev.readingHistoryByDate?.[todayStr] || { minutes: 0, pages: 0 };
+      const nextTodayHistMins = Math.max(Number(prevHistEntry.minutes) || 0, safeMinutes);
       return {
         ...prev,
-        totalMinutesToday: minutes,
+        totalMinutesToday: safeMinutes,
         totalMinutesWeek: (prev.totalMinutesWeek ?? 0) + diff,
+        dailyHistory: {
+          ...(prev.dailyHistory || {}),
+          [todayStr]: Math.max(Number(prev.dailyHistory?.[todayStr]) || 0, safeMinutes),
+        },
+        readingHistoryByDate: {
+          ...(prev.readingHistoryByDate || {}),
+          [todayStr]: {
+            minutes: nextTodayHistMins,
+            pages: Number(prevHistEntry.pages) || 0,
+          },
+        },
       };
     });
   }, []);
@@ -5324,10 +5356,10 @@ function AppContent() {
         new Set([
           ...(prevStatsSnapshot?.activeDates || []).filter((k) => {
             const m = estimatedDailyHistory[k];
-            return m === undefined || Number(m) >= MIN_STREAK_MINUTES_PER_DAY;
+            return m === undefined || Number(m) >= minStreakMinutesForDate(k);
           }),
           ...Object.keys(estimatedDailyHistory).filter(
-            (k) => (Number(estimatedDailyHistory[k]) || 0) >= MIN_STREAK_MINUTES_PER_DAY
+            (k) => (Number(estimatedDailyHistory[k]) || 0) >= minStreakMinutesForDate(k)
           ),
         ])
       );
@@ -5453,13 +5485,13 @@ function AppContent() {
               Math.max(
                 Number(updatedDailyHistory[dKey]) || 0,
                 Number(updatedHistory[dKey]?.minutes) || 0
-              ) >= MIN_STREAK_MINUTES_PER_DAY
+              ) >= minStreakMinutesForDate(dKey)
           );
           const computedStreak = calculateStreak({
             activeDateKeys: [
               ...(prev.activeDates || []).filter((dKey) => {
                 const m = updatedDailyHistory[dKey] ?? updatedHistory[dKey]?.minutes;
-                return m === undefined || Number(m) >= MIN_STREAK_MINUTES_PER_DAY;
+                return m === undefined || Number(m) >= minStreakMinutesForDate(dKey);
               }),
               ...activeDatesFromHistory,
             ],

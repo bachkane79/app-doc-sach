@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
-import { MIN_STREAK_MINUTES_PER_DAY } from '../src/utils/activeReadingTime.ts';
+import {
+  MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
+} from '../src/utils/activeReadingTime.ts';
 import {
   isStreakUnbrokenAsOf,
   preserveUnbrokenStreak,
   sessionStreakFloor,
 } from '../src/utils/sessionStreak.ts';
-import { shiftVietnamDateKey } from '../src/utils/vietnamTime.ts';
+import {
+  getVietnamWeekDays,
+  shiftVietnamDateKey,
+} from '../src/utils/vietnamTime.ts';
 
 assert.equal(MIN_STREAK_MINUTES_PER_DAY, 20);
 
@@ -47,8 +53,10 @@ const reducerSource = app.slice(
 let observedDates = [];
 const context = vm.createContext({
   MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
   preserveUnbrokenStreak,
   sessionStreakFloor,
+  getVietnamWeekDays,
   shiftVietnamDateKey,
   getLocalTodayDateStr: () => '2026-11-26',
   calculateStreak: ({ activeDateKeys, dailyHistory }) => {

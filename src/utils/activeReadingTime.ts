@@ -3,6 +3,28 @@ export const READING_IDLE_TIMEOUT_MS = 180_000;
 export const MAX_READING_SECONDS = 90 * 60;
 /** Minimum cumulative reading minutes on a Vietnam calendar day to earn a streak day. */
 export const MIN_STREAK_MINUTES_PER_DAY = 20;
+/** Date (UTC+7 YYYY-MM-DD) from which the 20-minute daily streak threshold applies. */
+export const STREAK_20_MIN_EFFECTIVE_DATE = "2026-12-06";
+
+/**
+ * Preserves legacy (>= 1 min) streak qualification for calendar days strictly before `effectiveDate`,
+ * while enforcing `minMinutesPerDay` (default 20 min) from `effectiveDate` onward.
+ */
+export function minStreakMinutesForDate(
+  dateKey: string,
+  effectiveDate: string = STREAK_20_MIN_EFFECTIVE_DATE,
+  minMinutesPerDay: number = MIN_STREAK_MINUTES_PER_DAY
+): number {
+  const safeMin = Math.max(1, Number(minMinutesPerDay) || MIN_STREAK_MINUTES_PER_DAY);
+  if (
+    /^\d{4}-\d{2}-\d{2}$/.test(dateKey) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) &&
+    dateKey < effectiveDate
+  ) {
+    return 1;
+  }
+  return safeMin;
+}
 export function activeSegmentMs(start: number | null, now: number, lastTick: number | null, lastInteraction: number): number {
   if (start === null) return 0;
   const end = Math.min(now, lastInteraction + READING_IDLE_TIMEOUT_MS, (lastTick ?? start) + 2_000);

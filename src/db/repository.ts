@@ -1,6 +1,7 @@
 import {
   completedReadingMinutes,
   MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
 } from "../utils/activeReadingTime.ts";
 import { isStreakUnbrokenAsOf, sessionStreakFloor } from "../utils/sessionStreak.ts";
 import { resolveProfileStreak, sessionCreditDelta } from "./statsMerge.ts";
@@ -498,13 +499,13 @@ export async function upsertUserProfile(
           : Math.max(existing?.longestStreak ?? 0, incomingLongest, nextReadingStreak);
 
       const qualifiedHistoryDates = Object.keys(mergedDaily)
-        .filter((d) => (Number(mergedDaily[d]) || 0) >= MIN_STREAK_MINUTES_PER_DAY)
+        .filter((d) => (Number(mergedDaily[d]) || 0) >= minStreakMinutesForDate(d))
         .sort();
       const latestQualifiedHistoryDate =
         qualifiedHistoryDates[qualifiedHistoryDates.length - 1] || "";
       const qualifiedDateForDelta =
         /^\d{4}-\d{2}-\d{2}$/.test(deltaDateKey) &&
-        (mergedDaily[deltaDateKey] || 0) >= MIN_STREAK_MINUTES_PER_DAY
+        (mergedDaily[deltaDateKey] || 0) >= minStreakMinutesForDate(deltaDateKey)
           ? deltaDateKey
           : "";
       const candidateDates = [

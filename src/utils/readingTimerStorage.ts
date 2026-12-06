@@ -1,5 +1,12 @@
 import { sqlApiClient } from "../services/sqlApiClient";
 import { safeGetItem, safeSetItem, safeParseJson } from "./safeStorage";
+import {
+  completedReadingMinutes,
+  MIN_STREAK_MINUTES_PER_DAY,
+  minStreakMinutesForDate,
+} from "./activeReadingTime";
+import { isStreakUnbrokenAsOf } from "./sessionStreak";
+import { getVietnamWeekDays, shiftVietnamDateKey } from "./vietnamTime";
 
 export const READING_TIMER_SESSION_KEY = "readplus_active_reading_timer_v1";
 export const PENDING_UNLOAD_SESSIONS_KEY = "readplus_pending_unload_sessions_v1";
@@ -785,13 +792,13 @@ export function savePendingUnloadSession(params: {
 }): PendingUncommittedReadingSession | null {
   if (typeof window === "undefined") return null;
   const sec = Math.max(0, Math.floor(Number(params.elapsedSeconds) || 0));
-  if (sec < 5) return null;
+  const minutesToCredit = completedReadingMinutes(sec);
+  if (minutesToCredit < 1) return null;
 
   const effectiveUser = normalizeAccountStorageId(
     params.userId || getCurrentActiveAccountStorageId()
   );
   const dateStr = params.dateStr || getLocalTodayDateStr();
-  const minutesToCredit = Math.max(1, Math.ceil(sec / 60));
   const pagesToCredit = Math.max(1, Math.floor(Number(params.sessionPages) || 1));
   const bookId = String(params.bookId || "");
   const bookTitle = String(params.bookTitle || "Sách đang đọc trên READ+");
@@ -1781,18 +1788,29 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
       (v) => typeof v === "object" && v !== null
     );
     if (activeTimer && activeTimer.elapsedSeconds > 0) {
-      const timerMins = Math.max(1, Math.ceil(activeTimer.elapsedSeconds / 60));
+      const timerMins = completedReadingMinutes(activeTimer.elapsedSeconds);
       const timerPages = Math.max(1, Number(activeTimer.sessionPages) || 1);
-      if (activeTimer.dateStr === todayStr) {
-        sessionMinsToday = Math.max(sessionMinsToday, timerMins);
-        sessionPagesToday = Math.max(sessionPagesToday, timerPages);
+      if (timerMins > 0) {
+        if (activeTimer.dateStr === todayStr) {
+          sessionMinsToday = Math.max(sessionMinsToday, timerMins);
+          sessionPagesToday = Math.max(sessionPagesToday, timerPages);
+        }
+        distinctDates.add(activeTimer.dateStr || todayStr);
       }
-      distinctDates.add(activeTimer.dateStr || todayStr);
     }
 
+    const dailyHistoryMap: Record<string, number> = {
+      ...(savedStats.dailyHistory && typeof savedStats.dailyHistory === "object"
+        ? savedStats.dailyHistory
+        : {}),
+    };
     for (const [dKey, val] of Object.entries(historyByDate)) {
       if (val && (Number(val.minutes) > 0 || Number(val.pages) > 0)) {
         distinctDates.add(dKey);
+        const m = Math.max(0, Math.round(Number(val.minutes) || 0));
+        if (m > 0) {
+          dailyHistoryMap[dKey] = Math.max(Number(dailyHistoryMap[dKey]) || 0, m);
+        }
       }
     }
 
@@ -1802,10 +1820,13 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
       Number(savedStats.totalMinutesToday) > 0 && Number(savedStats.totalMinutesToday) < 300
         ? Math.round(Number(savedStats.totalMinutesToday))
         : 0;
-    const prevMinsWeek =
+    const prevMinsAllTime = Math.max(
+      Number(savedStats.totalMinutes) || 0,
+      Number(savedStats.totalMinutesRead) || 0,
       Number(savedStats.totalMinutesWeek) > 0 && Number(savedStats.totalMinutesWeek) < 3000
         ? Math.round(Number(savedStats.totalMinutesWeek))
-        : 0;
+        : 0
+    );
     const prevPagesToday =
       Number(savedStats.totalPagesToday) > 0 && Number(savedStats.totalPagesToday) < 1000
         ? Math.round(Number(savedStats.totalPagesToday))
@@ -1816,8 +1837,8 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
         : 0;
 
     const restoredMinsToday = Math.max(prevMinsToday, sessionMinsToday);
-    const restoredMinsWeek = Math.max(
-      prevMinsWeek,
+    const restoredTotalAllTime = Math.max(
+      prevMinsAllTime,
       restoredMinsToday,
       sessionMinsTotal
     );
@@ -1834,53 +1855,82 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
         minutes: Math.max(Number(prevTodayEntry.minutes) || 0, restoredMinsToday),
         pages: Math.max(Number(prevTodayEntry.pages) || 0, restoredPagesToday),
       };
+      if (restoredMinsToday > 0) {
+        dailyHistoryMap[todayStr] = Math.max(
+          Number(dailyHistoryMap[todayStr]) || 0,
+          restoredMinsToday
+        );
+      }
       distinctDates.add(todayStr);
     }
 
+    const qualifiedDates = new Set<string>(
+      Object.keys(dailyHistoryMap).filter(
+        (dKey) => (Number(dailyHistoryMap[dKey]) || 0) >= minStreakMinutesForDate(dKey)
+      )
+    );
+    const countBack = (startKey: string): number => {
+      let count = 0;
+      let cursor = startKey;
+      for (let i = 0; i < 4000 && qualifiedDates.has(cursor); i += 1) {
+        count += 1;
+        cursor = shiftVietnamDateKey(cursor, -1);
+      }
+      return count;
+    };
+    const yesterdayStr = shiftVietnamDateKey(todayStr, -1);
+    const computedStreak = qualifiedDates.has(todayStr)
+      ? countBack(todayStr)
+      : qualifiedDates.has(yesterdayStr)
+        ? countBack(yesterdayStr)
+        : 0;
+
+    const savedLastRead = String(savedStats.lastReadDate || savedStats.lastSessionDate || "").trim();
+    const preservedPrevStreak = isStreakUnbrokenAsOf(savedLastRead, todayStr)
+      ? prevCurrentStreak
+      : 0;
+    const nextStreak = Math.max(computedStreak, preservedPrevStreak);
+    const nextLongest = Math.max(prevLongestStreak, nextStreak);
+
+    let calendarWeekMins = 0;
+    for (const dayItem of getVietnamWeekDays()) {
+      const dKey = dayItem.dateStr;
+      calendarWeekMins += Math.max(
+        Number(dailyHistoryMap[dKey]) || 0,
+        Number(historyByDate[dKey]?.minutes) || 0,
+        dKey === todayStr ? restoredMinsToday : 0
+      );
+    }
+    const restoredMinsWeek = Math.min(
+      restoredTotalAllTime,
+      Math.max(restoredMinsToday, calendarWeekMins)
+    );
+
     const hasEverRead =
       restoredMinsToday > 0 ||
-      restoredMinsWeek > 0 ||
+      restoredTotalAllTime > 0 ||
       restoredPagesRead > 0 ||
       prevLongestStreak > 0 ||
       prevCurrentStreak > 0 ||
-      distinctDates.size > 0 ||
-      info.accountId.startsWith("khkt-");
+      distinctDates.size > 0;
 
-    let nextStreak = prevCurrentStreak;
-    let nextLongest = prevLongestStreak;
-
-    if (hasEverRead) {
-      const baseHistoricalStreak = Math.max(
-        1,
-        prevCurrentStreak,
-        prevLongestStreak,
-        distinctDates.size
-      );
-      const hasActivityToday =
-        restoredMinsToday > 0 ||
-        restoredPagesToday > 0 ||
-        Boolean(options?.forceCreditTodayIfDropped);
-
-      if (
-        hasActivityToday &&
-        savedStats.lastReadDate &&
-        savedStats.lastReadDate !== todayStr
-      ) {
-        nextStreak = Math.max(baseHistoricalStreak + 1, distinctDates.size);
-      } else {
-        nextStreak = baseHistoricalStreak;
-      }
-      nextLongest = Math.max(prevLongestStreak, nextStreak);
-    }
+    const nextLastReadDate =
+      restoredMinsToday >= MIN_STREAK_MINUTES_PER_DAY
+        ? savedLastRead > todayStr
+          ? savedLastRead
+          : todayStr
+        : savedLastRead;
 
     const wasRestored =
       nextStreak > prevCurrentStreak ||
       restoredMinsToday > prevMinsToday ||
       restoredPagesToday > prevPagesToday ||
-      restoredMinsWeek > prevMinsWeek;
+      restoredTotalAllTime > prevMinsAllTime;
 
     const nextStatsObj = {
       ...savedStats,
+      totalMinutes: restoredTotalAllTime,
+      totalMinutesRead: restoredTotalAllTime,
       totalMinutesToday: restoredMinsToday,
       totalMinutesWeek: restoredMinsWeek,
       totalSecondsToday: Math.max(
@@ -1897,8 +1947,9 @@ export function restoreAllAccountsTodayDataAndStreak(options?: {
       totalBooksFinished: Math.max(0, Number(savedStats.totalBooksFinished) || 0),
       currentStreak: nextStreak,
       longestStreak: nextLongest,
-      lastReadDate: hasEverRead ? todayStr : savedStats.lastReadDate || "",
-      lastSessionDate: hasEverRead ? todayStr : savedStats.lastSessionDate || "",
+      lastReadDate: nextLastReadDate,
+      lastSessionDate: nextLastReadDate,
+      dailyHistory: dailyHistoryMap,
       readingHistoryByDate: historyByDate,
     };
 
