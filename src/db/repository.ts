@@ -1,6 +1,6 @@
 import { completedReadingMinutes } from "../utils/activeReadingTime.ts";
 import { resolveProfileStreak, sessionCreditDelta } from "./statsMerge.ts";
-import { eq, or, desc, ilike, sql } from "drizzle-orm";
+import { eq, or, desc, sql } from "drizzle-orm";
 import { db } from "./index.ts";
 import {
   users,
@@ -1056,7 +1056,7 @@ export async function listRegistrations(filters?: {
       conditions.push(eq(khktRegistrations.uid, cleanStr(filters.uid, 160)));
     }
     if (filters?.email) {
-      conditions.push(ilike(khktRegistrations.email, cleanStr(filters.email, 200)));
+      conditions.push(sql`lower(${khktRegistrations.email}) = lower(${cleanStr(filters.email, 200)})`);
     }
     const rows =
       conditions.length > 0
