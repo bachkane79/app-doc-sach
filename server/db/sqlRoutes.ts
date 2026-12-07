@@ -40,16 +40,71 @@ export const sqlDbRouter = Router();
 
 async function canAccessReader(req: AuthRequest, uid: string): Promise<boolean> {
   if (req.user?.isAdmin || req.user?.uid === uid) return true;
-  if (!req.user?.email) return false;
-  const profile = await getUserByUid(uid);
-  if (String(profile?.email || "").trim().toLowerCase() === req.user.email) return true;
-  const registrations = await listRegistrations({ email: req.user.email });
-  return registrations.some((registration) =>
-    String(registration.email || "").trim().toLowerCase() === req.user?.email &&
-    registration.status === "approved" &&
-    (registration.uid === uid || (registration.cccdNumber &&
-      uid === "khkt-cccd-" + registration.cccdNumber))
-  );
+  const userEmail = req.user?.email ? req.user.email.trim().toLowerCase() : "";
+  if (userEmail) {
+    const profile = await getUserByUid(uid);
+    if (String(profile?.email || "").trim().toLowerCase() === userEmail) return true;
+  }
+  if (!req.user?.uid && !userEmail) return false;
+  const registrations = await listRegistrations({
+    ...(req.user?.uid ? { uid: req.user.uid } : {}),
+    ...(userEmail ? { email: userEmail } : {}),
+  });
+  return registrations.some((registration) => {
+    if (registration.status !== "approved") return false;
+    const regUid = String(registration.uid || "").trim();
+    const regEmail = String(registration.email || "").trim().toLowerCase();
+    const regCccd = String(registration.cccdNumber || "").replace(/\D/g, "");
+    const ownedByUser =
+      (req.user?.uid && regUid === req.user.uid) ||
+      Boolean(userEmail && regEmail === userEmail);
+    if (!ownedByUser) return false;
+    return regUid === uid || Boolean(regCccd && uid === "khkt-cccd-" + regCccd);
+  });
+}
+
+async function resolveAccessibleJournalFilters(req: AuthRequest): Promise<{
+  userIds: string[];
+  cccdNumbers: string[];
+  email?: string;
+}> {
+  const userIdSet = new Set<string>();
+  const cccdSet = new Set<string>();
+  if (req.user?.uid) userIdSet.add(req.user.uid);
+  const userEmail = req.user?.email ? req.user.email.trim().toLowerCase() : "";
+
+  if (req.user?.uid || userEmail) {
+    const registrations = await listRegistrations({
+      ...(req.user?.uid ? { uid: req.user.uid } : {}),
+      ...(userEmail ? { email: userEmail } : {}),
+    });
+    for (const reg of registrations) {
+      if (reg.status !== "approved") continue;
+      const regUid = String(reg.uid || "").trim();
+      const regEmail = String(reg.email || "").trim().toLowerCase();
+      const regCccd = String(reg.cccdNumber || "").replace(/\D/g, "");
+      const ownedByUser =
+        (req.user?.uid && regUid === req.user.uid) ||
+        Boolean(userEmail && regEmail === userEmail);
+      if (!ownedByUser) continue;
+      if (regUid) userIdSet.add(regUid);
+      if (regCccd) {
+        cccdSet.add(regCccd);
+        userIdSet.add("khkt-cccd-" + regCccd);
+      }
+    }
+  }
+
+  const requestedUid = getQueryStr(req.query.userId) ?? getQueryStr(req.query.uid);
+  if (requestedUid && (await canAccessReader(req, requestedUid))) {
+    userIdSet.add(requestedUid);
+  }
+
+  return {
+    userIds: Array.from(userIdSet),
+    cccdNumbers: Array.from(cccdSet),
+    email: userEmail || undefined,
+  };
 }
 
 function getQueryStr(val: unknown): string | undefined {
@@ -293,16 +348,19 @@ sqlDbRouter.get("/reading-journals", requireAuth, async (req: AuthRequest, res: 
   try {
     const isAdmin = Boolean(req.user?.isAdmin);
     const wantAll = req.query.all === "true";
-    if (wantAll && !req.user?.isAdmin) {
+    if (wantAll && !isAdmin) {
       res.status(403).json({ error: "Chỉ quản trị viên mới được xem toàn bộ nhật ký đọc sách." });
       return;
     }
-    const journals = await listReadingJournals({
-      userId: isAdmin ? (getQueryStr(req.query.userId) ?? getQueryStr(req.query.uid)) : req.user?.uid,
-      email: isAdmin ? getQueryStr(req.query.email) : req.user?.email ?? undefined,
-      cccdNumber: isAdmin ? getQueryStr(req.query.cccdNumber) : undefined,
-      all: wantAll,
-    });
+    const filters = isAdmin
+      ? {
+          userId: getQueryStr(req.query.userId) ?? getQueryStr(req.query.uid),
+          email: getQueryStr(req.query.email),
+          cccdNumber: getQueryStr(req.query.cccdNumber),
+          all: wantAll,
+        }
+      : await resolveAccessibleJournalFilters(req);
+    const journals = await listReadingJournals(filters);
     res.json({ status: "success", journals });
   } catch (err) {
     console.error("[SQL API] GET /reading-journals failed:", err);
@@ -318,18 +376,41 @@ sqlDbRouter.post("/reading-journals", requireAuth, async (req: AuthRequest, res:
       res.status(400).json({ error: "Thiếu nội dung nhật ký đọc sách." });
       return;
     }
-    if (!(await canAccessReader(req, String(payload.userId ?? payload.uid ?? "").trim()))) {
+    const isAdmin = Boolean(req.user?.isAdmin);
+    const targetUserId = String(payload.userId ?? payload.uid ?? req.user?.uid ?? "").trim();
+    if (!targetUserId || !(await canAccessReader(req, targetUserId))) {
       res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
       return;
     }
-    const safePayload = { ...payload };
-    if (!req.user?.isAdmin) safePayload.userEmail = req.user?.email ?? "";
-    if (!req.user?.isAdmin) {
+    const safePayload: Record<string, unknown> = { ...payload, userId: targetUserId };
+    if (!isAdmin) safePayload.userEmail = req.user?.email ?? "";
+    if (!isAdmin) {
       delete safePayload.adminRead;
       delete safePayload.adminNote;
       delete safePayload.reassignedByAdmin;
     }
-    const saved = await upsertReadingJournal(safePayload, !req.user?.isAdmin);
+    const payloadId = String(safePayload.id || "").trim();
+    const existing = payloadId ? await getReadingJournalById(payloadId) : null;
+    let allowedOwnerIds: string[] | undefined;
+    if (existing && !isAdmin) {
+      const existingOwnerId = String(existing.userId || "").trim();
+      const ownsExisting =
+        (existingOwnerId && (await canAccessReader(req, existingOwnerId))) ||
+        Boolean(
+          req.user?.email &&
+            existing.userEmail &&
+            existing.userEmail.trim().toLowerCase() === req.user.email.trim().toLowerCase()
+        );
+      if (!ownsExisting) {
+        res.status(403).json({ error: "Bản ghi đã thuộc tài khoản khác." });
+        return;
+      }
+      allowedOwnerIds = [existingOwnerId, targetUserId].filter(Boolean);
+    }
+    const saved = await upsertReadingJournal(safePayload, !isAdmin, {
+      preserveAdminFields: !isAdmin,
+      allowedOwnerIds,
+    });
     res.json({ status: "success", journal: saved });
   } catch (err) {
     console.error("[SQL API] POST /reading-journals failed:", err);
@@ -369,7 +450,15 @@ sqlDbRouter.delete(
         res.json({ status: "success" });
         return;
       }
-      if (!(await canAccessReader(req, String(existing.userId || "")))) {
+      const existingOwnerId = String(existing.userId || "").trim();
+      const canDelete =
+        (existingOwnerId && (await canAccessReader(req, existingOwnerId))) ||
+        Boolean(
+          req.user?.email &&
+            existing.userEmail &&
+            existing.userEmail.trim().toLowerCase() === req.user.email.trim().toLowerCase()
+        );
+      if (!canDelete) {
         res.status(403).json({ error: "Bạn không có quyền xóa nhật ký này." });
         return;
       }

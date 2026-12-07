@@ -5,7 +5,7 @@ import {
 } from "../utils/activeReadingTime.ts";
 import { isStreakUnbrokenAsOf, sessionStreakFloor } from "../utils/sessionStreak.ts";
 import { resolveProfileStreak, sessionCreditDelta } from "./statsMerge.ts";
-import { eq, or, desc, sql } from "drizzle-orm";
+import { eq, or, desc, sql, inArray } from "drizzle-orm";
 import { db } from "./index.ts";
 import {
   users,
@@ -912,8 +912,10 @@ export async function deletePaperSession(id: string): Promise<void> {
 
 export async function listReadingJournals(filters: {
   userId?: string;
+  userIds?: string[];
   email?: string;
   cccdNumber?: string;
+  cccdNumbers?: string[];
   all?: boolean;
 }): Promise<Record<string, unknown>[]> {
   try {
@@ -925,14 +927,33 @@ export async function listReadingJournals(filters: {
       return rows.map(serializeJournalRow);
     }
     const conditions = [];
-    if (filters.userId)
-      conditions.push(eq(readingJournals.userId, cleanStr(filters.userId, 160)));
-    if (filters.email)
+    const allUserIds = Array.from(
+      new Set(
+        [filters.userId, ...(Array.isArray(filters.userIds) ? filters.userIds : [])]
+          .map((id) => cleanStr(id, 160))
+          .filter(Boolean)
+      )
+    );
+    if (allUserIds.length === 1) {
+      conditions.push(eq(readingJournals.userId, allUserIds[0]));
+    } else if (allUserIds.length > 1) {
+      conditions.push(inArray(readingJournals.userId, allUserIds));
+    }
+    if (filters.email) {
       conditions.push(sql`lower(${readingJournals.userEmail}) = lower(${cleanStr(filters.email, 200)})`);
-    if (filters.cccdNumber)
-      conditions.push(
-        eq(readingJournals.cccdNumber, cleanStr(filters.cccdNumber, 40).replace(/\D/g, ""))
-      );
+    }
+    const allCccds = Array.from(
+      new Set(
+        [filters.cccdNumber, ...(Array.isArray(filters.cccdNumbers) ? filters.cccdNumbers : [])]
+          .map((c) => cleanStr(c, 40).replace(/\D/g, ""))
+          .filter(Boolean)
+      )
+    );
+    if (allCccds.length === 1) {
+      conditions.push(eq(readingJournals.cccdNumber, allCccds[0]));
+    } else if (allCccds.length > 1) {
+      conditions.push(inArray(readingJournals.cccdNumber, allCccds));
+    }
     if (conditions.length === 0) return [];
     const rows = await db
       .select()
@@ -947,7 +968,8 @@ export async function listReadingJournals(filters: {
 
 export async function upsertReadingJournal(
   payload: Record<string, unknown>,
-  preserveOwner = false
+  preserveOwner = false,
+  options?: { preserveAdminFields?: boolean; allowedOwnerIds?: string[] }
 ): Promise<Record<string, unknown>> {
   try {
     const id =
@@ -974,13 +996,52 @@ export async function upsertReadingJournal(
       updatedAt: now,
     };
 
+    const preserveAdminFields = Boolean(preserveOwner || options?.preserveAdminFields);
+    const updateSet: Record<string, unknown> = {
+      id: values.id,
+      userId: values.userId,
+      userName: values.userName,
+      userEmail: values.userEmail,
+      userClass: values.userClass,
+      cccdNumber: values.cccdNumber,
+      dateKey: values.dateKey,
+      bookTitle: values.bookTitle,
+      title: values.title,
+      content: values.content,
+      mood: values.mood,
+      favoriteQuote: values.favoriteQuote,
+      rawPayload: values.rawPayload,
+      updatedAt: values.updatedAt,
+      ...(preserveAdminFields
+        ? {}
+        : {
+            adminRead: values.adminRead,
+            adminNote: values.adminNote,
+            reassignedByAdmin: values.reassignedByAdmin,
+          }),
+    };
+
+    const cleanAllowedOwners = Array.from(
+      new Set(
+        (options?.allowedOwnerIds || [])
+          .map((ownerId) => cleanStr(ownerId, 160))
+          .filter(Boolean)
+      )
+    );
+    const ownerWhere =
+      cleanAllowedOwners.length > 0
+        ? inArray(readingJournals.userId, cleanAllowedOwners)
+        : preserveOwner
+          ? eq(readingJournals.userId, values.userId)
+          : undefined;
+
     const [saved] = await db
       .insert(readingJournals)
       .values({ ...values, createdAt: now })
       .onConflictDoUpdate({
         target: readingJournals.id,
-        ...(preserveOwner ? { setWhere: eq(readingJournals.userId, values.userId) } : {}),
-        set: values,
+        ...(ownerWhere ? { setWhere: ownerWhere } : {}),
+        set: updateSet,
       })
       .returning();
 

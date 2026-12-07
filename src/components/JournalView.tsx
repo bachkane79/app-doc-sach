@@ -76,6 +76,7 @@ interface JournalViewProps {
   userName?: string;
   userEmail?: string;
   userClass?: string;
+  cccdNumber?: string;
 }
 
 interface ReadingCycle {
@@ -625,6 +626,7 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
   userName,
   userEmail,
   userClass,
+  cccdNumber,
 }) => {
   const availableBooks = useMemo(() => {
     const map = new Map<string, { id: string; title: string; author: string }>();
@@ -670,13 +672,14 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
         userId: userId || "",
         userEmail: userEmail || "",
         userName: userName || "",
+        cccdNumber: cccdNumber || "",
       },
       (list) => {
         setCloudJournals(list);
       }
     );
     return () => unsub();
-  }, [userId, userEmail, userName]);
+  }, [userId, userEmail, userName, cccdNumber]);
 
   const handleSaveCloudJournal = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -710,6 +713,7 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
         userName: userName || "Độc giả READ+",
         userEmail: userEmail || "",
         userClass: userClass || "",
+        cccdNumber: cccdNumber || undefined,
         bookTitle: cleanBook,
         title: cleanTitle,
         content: cleanContent,
@@ -732,12 +736,12 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
         setRjToast(
           editingJournalId
             ? "Đã cập nhật bài nhật ký đọc sách lên Cloud thành công!"
-            : "Đã lưu lên Cloud Firestore và gửi nhật ký đọc sách tới Giáo viên / Admin!"
+            : "Đã lưu lên Cloud và gửi nhật ký đọc sách tới Giáo viên / Admin!"
         );
         setTimeout(() => setRjToast(null), 4500);
       } else {
         setRjError(
-          `Đã lưu tạm trên thiết bị nhưng CHƯA gửi được lên Cloud Firestore (${saved.cloudError || "lỗi kết nối"}). Vui lòng giữ mạng ổn định và bấm lưu lại để gửi về Admin.`
+          `Đã lưu tạm vào hàng đợi trên thiết bị và sẽ tự gửi lại khi có mạng (${saved.cloudError || "lỗi kết nối"}). Bạn cũng có thể bấm lưu lại ngay nếu đã có kết nối ổn định.`
         );
       }
     } finally {
@@ -769,7 +773,7 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
   };
 
   const handleConfirmDeleteCloudJournal = async (journalId: string) => {
-    await deleteStudentReadingJournal(journalId);
+    await deleteStudentReadingJournal(journalId, userId);
     setCloudJournals((prev) => prev.filter((item) => item.id !== journalId));
     setConfirmDeleteId(null);
     if (viewingCloudJournal?.id === journalId) {

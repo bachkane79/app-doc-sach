@@ -63,7 +63,16 @@ import {
 } from "./utils/readingTimerStorage";
 import { useAuth, ADMIN_EMAIL, isEmailSystemAdmin } from "./contexts/AuthContext";
 import { AuthModal } from "./components/AuthModal";
-import { saveStudentReadingJournal } from "./services/readingJournalService";
+import {
+  deleteStudentReadingJournal,
+  flushPendingReadingJournalsToServer,
+  saveStudentReadingJournal,
+} from "./services/readingJournalService";
+import {
+  MAX_DELETED_JOURNAL_IDS,
+  mergeCloudJournalSnapshots,
+  mergeJournalEntries,
+} from "./utils/journalSync";
 import { Lock, ShieldCheck, LogIn, RefreshCw, AlertCircle, X, Copy, Check } from "lucide-react";
 import { safeSetLocalStorage } from "./firebase";
 import { buildAuthHeaders, sqlApiClient, getStoredAuthHeader } from "./services/sqlApiClient";
@@ -178,6 +187,31 @@ const KHKT_DELETED_IDS_KEY = "readplus_khkt_deleted_ids_v1";
 
 const safeGetLocalStorage = safeGetItem;
 const safeRemoveLocalStorage = safeRemoveItem;
+
+function readDeletedJournalIds(uid: string): Set<string> {
+  if (!uid) return new Set();
+  const raw = safeGetLocalStorage(`${STORAGE_KEY_JOURNAL}_deleted_${uid}`);
+  const parsed = safeParseJson<string[]>(raw, [], Array.isArray);
+  return new Set(parsed.filter((id) => typeof id === "string" && id.trim().length > 0));
+}
+
+function markJournalDeleted(uid: string, id: string): void {
+  if (!uid || !id) return;
+  const current = Array.from(readDeletedJournalIds(uid)).filter((item) => item !== id);
+  const next = [id, ...current].slice(0, MAX_DELETED_JOURNAL_IDS);
+  safeSetLocalStorage(`${STORAGE_KEY_JOURNAL}_deleted_${uid}`, JSON.stringify(next));
+}
+
+function unmarkJournalDeleted(uid: string, id: string): void {
+  if (!uid || !id) return;
+  const current = readDeletedJournalIds(uid);
+  if (!current.has(id)) return;
+  current.delete(id);
+  safeSetLocalStorage(
+    `${STORAGE_KEY_JOURNAL}_deleted_${uid}`,
+    JSON.stringify(Array.from(current))
+  );
+}
 
 function ensureAppVersionStorageIntegrity(): void {
   try {
@@ -3227,7 +3261,15 @@ function AppContent() {
     if (displayedStatsAccountRef.current !== activeUid) {
       displayedStatsAccountRef.current = activeUid;
       setStats(createEmptyReadingStats());
-      setJournalEntries([]);
+      if (activeUid && !isPlaceholderOrGuestUid(activeUid)) {
+        const savedLocalJournal = safeGetLocalStorage(`${STORAGE_KEY_JOURNAL}_${activeUid}`);
+        const preloadedJournal = savedLocalJournal
+          ? safeParseJson<JournalEntry[]>(savedLocalJournal, [], Array.isArray)
+          : [];
+        setJournalEntries(preloadedJournal);
+      } else {
+        setJournalEntries([]);
+      }
       setChallenges(INITIAL_CHALLENGES.map((c) => ({ ...c, current: 0, completed: false })));
     }
 
@@ -3259,20 +3301,60 @@ function AppContent() {
         Array.from(docSnapshotsById.values())[0] ||
         {};
 
-      if (typeof primaryData.journalEntriesJson === "string") {
-        const cloudJournal = safeParseJson<JournalEntry[] | null>(
-          primaryData.journalEntriesJson,
-          null,
-          Array.isArray
+      const primaryCloudJournal =
+        typeof primaryData.journalEntriesJson === "string"
+          ? safeParseJson<JournalEntry[] | null>(
+              primaryData.journalEntriesJson,
+              null,
+              Array.isArray
+            ) || []
+          : [];
+      const additionalCloudJournals = Array.from(docSnapshotsById.values())
+        .filter((doc) => doc !== primaryData && typeof doc?.journalEntriesJson === "string")
+        .map((doc) =>
+          safeParseJson<JournalEntry[] | null>(doc.journalEntriesJson, null, Array.isArray)
         );
-        if (cloudJournal) {
-          setJournalEntries((prev) =>
-            JSON.stringify(prev) === JSON.stringify(cloudJournal) ? prev : cloudJournal
+      const hasAnyCloudJournalField =
+        typeof primaryData.journalEntriesJson === "string" ||
+        additionalCloudJournals.some(Boolean);
+      const cloudJournal = mergeCloudJournalSnapshots([
+        primaryCloudJournal,
+        ...additionalCloudJournals,
+      ]);
+      const localStoredJournal = safeParseJson<JournalEntry[]>(
+        safeGetLocalStorage(`${STORAGE_KEY_JOURNAL}_${activeUid}`),
+        [],
+        Array.isArray
+      );
+      const deletedJournalIds = readDeletedJournalIds(activeUid);
+      if (hasAnyCloudJournalField || localStoredJournal.length > 0) {
+        let mergedForPersist = mergeJournalEntries(
+          cloudJournal,
+          localStoredJournal,
+          deletedJournalIds,
+          200
+        );
+        setJournalEntries((prev) => {
+          const next = mergeJournalEntries(
+            cloudJournal,
+            [...prev, ...localStoredJournal],
+            deletedJournalIds,
+            200
           );
-          safeSetLocalStorage(
-            `${STORAGE_KEY_JOURNAL}_${activeUid}`,
-            JSON.stringify(cloudJournal)
-          );
+          mergedForPersist = next;
+          return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+        });
+        const mergedJson = JSON.stringify(mergedForPersist);
+        safeSetLocalStorage(`${STORAGE_KEY_JOURNAL}_${activeUid}`, mergedJson);
+        if (mergedJson !== JSON.stringify(primaryCloudJournal)) {
+          void sqlApiClient
+            .upsertUser(activeUid, {
+              id: activeUid,
+              uid: activeUid,
+              journalEntriesJson: mergedJson,
+              updatedAt: new Date().toISOString(),
+            })
+            .catch(() => {});
         }
       }
 
@@ -3996,6 +4078,7 @@ function AppContent() {
       loading = true;
       retryHydration = false;
       try {
+        await flushPendingReadingJournalsToServer();
         await flushPendingPaperSessionsToServer();
         await flushUnsyncedReadingSessionsToServer();
         if (!cancelled) await hydrateFromSql();
@@ -4830,9 +4913,14 @@ function AppContent() {
       id: `j-${Date.now()}`,
       createdAt: formattedDate,
     };
-    setJournalEntries((prev) => [newEntry, ...prev]);
+    unmarkJournalDeleted(activeUid, newEntry.id);
+    setJournalEntries((prev) => {
+      const next = [newEntry, ...prev];
+      safeSetLocalStorage(`${STORAGE_KEY_JOURNAL}_${activeUid}`, JSON.stringify(next));
+      return next;
+    });
 
-    // Đồng bộ trực tiếp bài Nhật ký Đọc (Form 4 câu hỏi KHKT) lên collection `reading_journals` trên Firestore để Admin luôn nhận được ngay trong mục Quản lý Nhật ký Đọc sách
+    // Đồng bộ trực tiếp bài Nhật ký Đọc (Form 4 câu hỏi KHKT) lên bảng `reading_journals` để Admin luôn nhận được ngay trong mục Quản lý Nhật ký Đọc sách
     const journalDateKey = getVietnamDateKey(entry.readingDate || new Date());
     const composedContent = [
       entry.contentRead || entry.sectionRead ? `Phần đã đọc: ${entry.contentRead || entry.sectionRead}` : "",
@@ -4855,9 +4943,20 @@ function AppContent() {
       mood: "inspired",
       dateKey: journalDateKey,
       readingMinutes: Math.max(0, Math.round(Number(entry.readingMinutes) || 0)),
-    }).catch((err) => {
-      console.warn("[App] Không thể đồng bộ nhật ký KHKT sang reading_journals:", err);
-    });
+    })
+      .then((saved) => {
+        if (!saved.syncedToCloud) {
+          emitFirestoreSyncStatus({
+            status: "error",
+            message: `Nhật ký đã lưu tạm trên máy và sẽ tự đồng bộ khi có mạng (${saved.cloudError || "lỗi kết nối"})`,
+            timestamp: new Date().toLocaleTimeString("vi-VN"),
+            docId: activeUid,
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn("[App] Không thể đồng bộ nhật ký KHKT sang reading_journals:", err);
+      });
 
     const entryMinutes = Math.min(
       90,
@@ -4924,7 +5023,21 @@ function AppContent() {
 
   // Delete journal entry
   const handleDeleteJournalEntry = (id: string) => {
-    setJournalEntries((prev) => prev.filter((item) => item.id !== id));
+    const activeUid =
+      canonicalAccountId && !isPlaceholderOrGuestUid(canonicalAccountId)
+        ? canonicalAccountId
+        : "";
+    if (activeUid) {
+      markJournalDeleted(activeUid, id);
+    }
+    setJournalEntries((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      if (activeUid) {
+        safeSetLocalStorage(`${STORAGE_KEY_JOURNAL}_${activeUid}`, JSON.stringify(next));
+      }
+      return next;
+    });
+    void deleteStudentReadingJournal(`rj_${id}`, activeUid || undefined);
   };
 
   // Complete challenge
@@ -6069,6 +6182,7 @@ function AppContent() {
                     }
                     userEmail={user?.email || myRegistration?.email || ""}
                     userClass={myRegistration?.className || ""}
+                    cccdNumber={myRegistration?.cccdNumber || myKhktCccd || ""}
                   />
                 </Suspense>
               </SectionErrorBoundary>

@@ -19,7 +19,7 @@
     "lint": "tsc --noEmit",
     "db:generate": "drizzle-kit generate --config=src/db/drizzle.config.ts",
     "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts",
-    "test:reading": "node scripts/test_active_reading.mjs && node scripts/test_session_streak.mjs && node scripts/test_reading_sync.mjs",
+    "test:reading": "node scripts/test_active_reading.mjs && node scripts/test_session_streak.mjs && node scripts/test_reading_sync.mjs && node scripts/test_journal_sync.mjs",
     "db:migrate": "tsx scripts/migrate.ts",
     "test:db": "tsx scripts/test_database.ts",
     "test:http": "tsx scripts/test_http.ts",

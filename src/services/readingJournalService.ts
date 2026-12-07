@@ -2,9 +2,21 @@ import { sqlApiClient } from './sqlApiClient';
 import { safeSetLocalStorage } from '../utils/safeStorage';
 import { ReadingJournalDoc, ReadingJournalMood } from '../types';
 import { getVietnamDateKey, sanitizeFirestoreDocId, stripUndefined } from '../utils/readingAnalytics';
+import {
+  LEGACY_READING_JOURNALS_CACHE_KEY,
+  MAX_CACHED_READING_JOURNALS,
+  PendingJournalQueueItem,
+  drainPendingJournalQueue,
+  getScopedJournalCacheKey,
+  removePendingJournalQueueItem,
+  upsertPendingJournalQueue,
+} from '../utils/journalSync';
 
 export const READING_JOURNALS_COLLECTION = 'reading_journals';
-const LOCAL_READING_JOURNALS_KEY = 'readplus_reading_journals_v1';
+const LOCAL_READING_JOURNALS_KEY = LEGACY_READING_JOURNALS_CACHE_KEY;
+const PENDING_READING_JOURNALS_KEY = 'readplus_pending_reading_journals_v1';
+
+let journalFlushInFlight: Promise<{ flushed: number; remaining: number }> | null = null;
 
 export interface MoodConfig {
   id: ReadingJournalMood;
@@ -51,9 +63,10 @@ export const getMoodConfig = (mood?: ReadingJournalMood): MoodConfig => {
   );
 };
 
-const readLocalJournalsCache = (): ReadingJournalDoc[] => {
+const readJournalCacheByKey = (storageKey: string): ReadingJournalDoc[] => {
   try {
-    const raw = localStorage.getItem(LOCAL_READING_JOURNALS_KEY);
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -63,23 +76,84 @@ const readLocalJournalsCache = (): ReadingJournalDoc[] => {
   }
 };
 
-const writeLocalJournalsCache = (items: ReadingJournalDoc[]): void => {
-  safeSetLocalStorage(LOCAL_READING_JOURNALS_KEY, JSON.stringify(items.slice(0, 40)));
+const readPendingJournalQueue = (): PendingJournalQueueItem[] => {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(PENDING_READING_JOURNALS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item) =>
+        item &&
+        typeof item.id === 'string' &&
+        item.payload &&
+        typeof item.payload === 'object'
+    );
+  } catch {
+    return [];
+  }
 };
 
-const upsertIntoLocalCache = (entry: ReadingJournalDoc): ReadingJournalDoc[] => {
-  const existing = readLocalJournalsCache();
+const writePendingJournalQueue = (items: PendingJournalQueueItem[]): void => {
+  if (typeof localStorage === 'undefined') return;
+  if (!items || items.length === 0) {
+    try {
+      localStorage.removeItem(PENDING_READING_JOURNALS_KEY);
+    } catch {
+      safeSetLocalStorage(PENDING_READING_JOURNALS_KEY, '[]');
+    }
+    return;
+  }
+  safeSetLocalStorage(PENDING_READING_JOURNALS_KEY, JSON.stringify(items));
+};
+
+const readLocalJournalsCache = (userId?: string): ReadingJournalDoc[] => {
+  const scopedKey = getScopedJournalCacheKey(userId);
+  const scopedItems = readJournalCacheByKey(scopedKey);
+  if (scopedKey === LOCAL_READING_JOURNALS_KEY) {
+    return scopedItems;
+  }
+  const legacyItems = readJournalCacheByKey(LOCAL_READING_JOURNALS_KEY);
+  const pendingDocs = readPendingJournalQueue().map((item) =>
+    normalizeJournalDoc(String(item.id || ''), item.payload)
+  );
+  return mergeAndSortJournals(
+    [...scopedItems, ...pendingDocs],
+    legacyItems
+  );
+};
+
+const writeLocalJournalsCache = (items: ReadingJournalDoc[], userId?: string): void => {
+  const storageKey = getScopedJournalCacheKey(userId);
+  safeSetLocalStorage(
+    storageKey,
+    JSON.stringify(items.slice(0, MAX_CACHED_READING_JOURNALS))
+  );
+};
+
+const upsertIntoLocalCache = (entry: ReadingJournalDoc, userId?: string): ReadingJournalDoc[] => {
+  const targetUserId = userId ?? entry.userId;
+  const scopedKey = getScopedJournalCacheKey(targetUserId);
+  const existing = readJournalCacheByKey(scopedKey);
   const filtered = existing.filter((j) => j.id !== entry.id);
   const next = [entry, ...filtered].sort(
     (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
   );
-  writeLocalJournalsCache(next);
+  writeLocalJournalsCache(next, targetUserId);
   return next;
 };
 
-const removeFromLocalCache = (journalId: string): ReadingJournalDoc[] => {
-  const existing = readLocalJournalsCache().filter((j) => j.id !== journalId);
-  writeLocalJournalsCache(existing);
+const removeFromLocalCache = (journalId: string, userId?: string): ReadingJournalDoc[] => {
+  const scopedKey = getScopedJournalCacheKey(userId);
+  const existing = readJournalCacheByKey(scopedKey).filter((j) => j.id !== journalId);
+  writeLocalJournalsCache(existing, userId);
+  if (scopedKey !== LOCAL_READING_JOURNALS_KEY) {
+    const legacy = readJournalCacheByKey(LOCAL_READING_JOURNALS_KEY);
+    if (legacy.some((j) => j.id === journalId)) {
+      writeLocalJournalsCache(legacy.filter((j) => j.id !== journalId));
+    }
+  }
   return existing;
 };
 
@@ -156,12 +230,14 @@ const mergeAndSortJournals = (
 };
 
 export const matchesStudentIdentity = (
-  journal: ReadingJournalDoc,
-  params: { userId?: string; userEmail?: string; userName?: string }
+  journal: ReadingJournalDoc & { cccdNumber?: string },
+  params: { userId?: string; userEmail?: string; userName?: string; cccdNumber?: string }
 ): boolean => {
   const targetUid = String(params.userId || '').trim();
   const targetEmail = String(params.userEmail || '').trim().toLowerCase();
   const targetName = String(params.userName || '').trim().toLowerCase();
+  const targetCccd = String(params.cccdNumber || '').replace(/\D+/g, '').trim();
+  const journalCccd = String(journal.cccdNumber || '').replace(/\D+/g, '').trim();
 
   if (targetUid && journal.userId && journal.userId === targetUid) {
     return true;
@@ -174,8 +250,16 @@ export const matchesStudentIdentity = (
     return true;
   }
   if (
+    targetCccd &&
+    ((journalCccd && journalCccd === targetCccd) ||
+      journal.userId === `khkt-cccd-${targetCccd}`)
+  ) {
+    return true;
+  }
+  if (
     !targetUid &&
     !targetEmail &&
+    !targetCccd &&
     targetName &&
     journal.userName.trim().toLowerCase() === targetName
   ) {
@@ -184,8 +268,27 @@ export const matchesStudentIdentity = (
   return false;
 };
 
-export const getCachedReadingJournals = (): ReadingJournalDoc[] => {
-  return readLocalJournalsCache();
+export const flushPendingReadingJournalsToServer = async (): Promise<{
+  flushed: number;
+  remaining: number;
+}> => {
+  if (journalFlushInFlight) return journalFlushInFlight;
+  journalFlushInFlight = (async () => {
+    try {
+      return await drainPendingJournalQueue({
+        readQueue: readPendingJournalQueue,
+        writeQueue: writePendingJournalQueue,
+        send: (payload) => sqlApiClient.saveReadingJournal(payload),
+      });
+    } finally {
+      journalFlushInFlight = null;
+    }
+  })();
+  return journalFlushInFlight;
+};
+
+export const getCachedReadingJournals = (userId?: string): ReadingJournalDoc[] => {
+  return readLocalJournalsCache(userId);
 };
 
 export const subscribeToAllReadingJournals = (
@@ -207,20 +310,23 @@ export const subscribeToAllReadingJournals = (
 };
 
 /**
- * Tải nhật ký của riêng 1 học sinh từ Cloud SQL theo userId / userEmail.
+ * Tải nhật ký của riêng 1 học sinh từ Cloud SQL theo userId / userEmail / cccdNumber.
  */
 export const fetchStudentReadingJournalsOnce = async (params: {
   userId?: string;
   userEmail?: string;
   userName?: string;
+  cccdNumber?: string;
 }): Promise<ReadingJournalDoc[]> => {
-  const localFiltered = readLocalJournalsCache().filter((j) =>
-    matchesStudentIdentity(j, params)
-  );
+  await flushPendingReadingJournalsToServer().catch(() => {});
   const cleanUid = String(params.userId || '').trim();
   const cleanEmail = String(params.userEmail || '').trim().toLowerCase();
+  const cleanCccd = String(params.cccdNumber || '').replace(/\D+/g, '').trim();
+  const localFiltered = readLocalJournalsCache(cleanUid).filter((j) =>
+    matchesStudentIdentity(j, params)
+  );
 
-  if (!cleanUid && !cleanEmail) {
+  if (!cleanUid && !cleanEmail && !cleanCccd) {
     return localFiltered;
   }
 
@@ -228,11 +334,16 @@ export const fetchStudentReadingJournalsOnce = async (params: {
     const rawItems = await sqlApiClient.listReadingJournals({
       userId: cleanUid && cleanUid !== 'guest' && cleanUid !== 'guest_reader' ? cleanUid : undefined,
       email: cleanEmail && cleanEmail.includes('@') ? cleanEmail : undefined,
+      cccdNumber: cleanCccd || undefined,
     });
     const remoteItems = rawItems.map((raw) =>
       normalizeJournalDoc(String(raw.id || ''), raw)
     );
-    return mergeAndSortJournals(remoteItems, localFiltered);
+    const merged = mergeAndSortJournals(remoteItems, localFiltered);
+    if (cleanUid && cleanUid !== 'guest' && cleanUid !== 'guest_reader') {
+      writeLocalJournalsCache(merged, cleanUid);
+    }
+    return merged;
   } catch (err) {
     console.warn('Failed to fetch student reading_journals from server:', err);
     return localFiltered;
@@ -240,23 +351,33 @@ export const fetchStudentReadingJournalsOnce = async (params: {
 };
 
 export const subscribeToStudentReadingJournals = (
-  params: { userId?: string; userEmail?: string; userName?: string },
+  params: { userId?: string; userEmail?: string; userName?: string; cccdNumber?: string },
   onUpdate: (journals: ReadingJournalDoc[]) => void
 ): (() => void) => {
   let cancelled = false;
-  const localFiltered = readLocalJournalsCache().filter((j) =>
+  const localFiltered = readLocalJournalsCache(params.userId).filter((j) =>
     matchesStudentIdentity(j, params)
   );
   onUpdate(localFiltered);
 
-  fetchStudentReadingJournalsOnce(params)
-    .then((items) => {
-      if (!cancelled) onUpdate(items);
-    })
-    .catch(() => {});
+  const refreshFromServer = () => {
+    fetchStudentReadingJournalsOnce(params)
+      .then((items) => {
+        if (!cancelled) onUpdate(items);
+      })
+      .catch(() => {});
+  };
+
+  refreshFromServer();
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', refreshFromServer);
+  }
 
   return () => {
     cancelled = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', refreshFromServer);
+    }
   };
 };
 
@@ -300,7 +421,8 @@ export const saveStudentReadingJournal = async (
   input: SaveStudentReadingJournalInput
 ): Promise<SavedReadingJournalResult> => {
   const now = Date.now();
-  const existingList = readLocalJournalsCache();
+  const cleanUid = String(input.userId || '').trim();
+  const existingList = readLocalJournalsCache(cleanUid);
   const existingDoc = input.id
     ? existingList.find((j) => j.id === input.id)
     : undefined;
@@ -335,7 +457,7 @@ export const saveStudentReadingJournal = async (
   };
 
   // Update local cache immediately for responsive UI
-  upsertIntoLocalCache(entry);
+  upsertIntoLocalCache(entry, entry.userId);
 
   const cloudPayload = stripUndefined({
     ...entry,
@@ -346,12 +468,22 @@ export const saveStudentReadingJournal = async (
   });
 
   try {
-    await sqlApiClient.saveReadingJournal(cloudPayload);
+    const savedRemote = await sqlApiClient.saveReadingJournal(cloudPayload);
+    writePendingJournalQueue(
+      removePendingJournalQueueItem(readPendingJournalQueue(), id)
+    );
+    const normalizedSaved = savedRemote
+      ? normalizeJournalDoc(String(savedRemote.id || id), savedRemote)
+      : entry;
+    upsertIntoLocalCache(normalizedSaved, normalizedSaved.userId || entry.userId);
     return {
-      ...entry,
+      ...normalizedSaved,
       syncedToCloud: true,
     };
   } catch (err) {
+    writePendingJournalQueue(
+      upsertPendingJournalQueue(readPendingJournalQueue(), id, cloudPayload, now)
+    );
     const errMsg =
       err instanceof Error ? err.message : 'Không thể lưu nhật ký lên máy chủ';
     console.error('[readingJournalService] Lỗi lưu nhật ký lên máy chủ:', err);
@@ -367,7 +499,10 @@ export const deleteStudentReadingJournal = async (
   journalId: string,
   userId?: string
 ): Promise<void> => {
-  removeFromLocalCache(journalId);
+  writePendingJournalQueue(
+    removePendingJournalQueueItem(readPendingJournalQueue(), journalId)
+  );
+  removeFromLocalCache(journalId, userId);
   try {
     await sqlApiClient.deleteReadingJournal(journalId, userId);
   } catch (err) {
