@@ -38,13 +38,17 @@ import {
 } from '../../services/readingJournalService';
 import { InteractiveReadingChart } from '../../components/ReadingProgressView';
 import { ForensicRecoveryModal } from '../../components/admin/ForensicRecoveryModal';
+import {
+  AdminPasswordModal,
+  AdminPasswordTargetUser,
+} from '../../components/admin/AdminPasswordModal';
 import type { ForensicCommitResult } from '../../utils/forensicRecovery';
 import {
   restoreSingleAccountDataAndStreak,
   exportFullLocalStorageBackupJson,
   importFullLocalStorageBackupJson,
 } from '../../utils/readingTimerStorage';
-import { useAuth } from '../../contexts/AuthContext';
+import { ADMIN_EMAIL, useAuth } from '../../contexts/AuthContext';
 import {
   BarChart3,
   Users,
@@ -73,6 +77,7 @@ import {
   Quote,
   Send,
   AlertTriangle,
+  KeyRound,
 } from 'lucide-react';
 
 interface AdminReadingAnalyticsProps {
@@ -101,6 +106,7 @@ interface AdminReadingAnalyticsProps {
     bookTitle: string;
     bookAuthor?: string;
   }) => ReaderAnalyticsProfile[];
+  onOpenUserManagement?: () => void;
 }
 
 export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
@@ -114,6 +120,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
   externalReaders,
   readersVersion,
   onRestoreData,
+  onOpenUserManagement,
 }) => {
   const effectiveBooks = useMemo(
     () => currentBooks || books || [],
@@ -190,9 +197,27 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterRole, setFilterRole] = useState<'all' | 'active' | 'student' | 'admin'>('all');
   const [selectedProfile, setSelectedProfile] = useState<ReaderAnalyticsProfile | null>(null);
+  const [passwordModalTarget, setPasswordModalTarget] = useState<AdminPasswordTargetUser | null>(
+    null
+  );
   const [detailTab, setDetailTab] = useState<
     'overview' | 'books' | 'sessions' | 'quizzes' | 'journals' | 'edit'
   >('overview');
+
+  const isViewerOwner =
+    String(user?.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const canShowPasswordButton = useCallback(
+    (email?: string | null) =>
+      String(email || '').trim().toLowerCase() !== ADMIN_EMAIL.toLowerCase() || isViewerOwner,
+    [isViewerOwner]
+  );
+  const openReaderPasswordModal = useCallback((reader: ReaderAnalyticsProfile) => {
+    setPasswordModalTarget({
+      id: reader.uid,
+      name: reader.name || reader.email || reader.uid,
+      email: reader.email || '',
+    });
+  }, []);
   const [allReadingJournals, setAllReadingJournals] = useState<ReadingJournalDoc[]>(() =>
     getCachedReadingJournals()
   );
@@ -1178,6 +1203,17 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
                     : 'Dọn dữ liệu trùng lặp & Tính lại toàn bộ'}
                 </span>
               </button>
+              {onOpenUserManagement && (
+                <button
+                  type="button"
+                  onClick={onOpenUserManagement}
+                  className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-500 text-amber-900 hover:text-white dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-600 dark:hover:text-white border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                  title="Mở tab Quản lý Độc giả để lọc tài khoản còn mật khẩu readplus2026 và quản lý quyền"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Quản lý tài khoản &amp; MK</span>
+                </button>
+              )}
             </div>
             <p className="text-xs text-stone-500 dark:text-slate-400 mt-1">
               Nhấn vào một độc giả bất kỳ để xem <strong>Biểu đồ cá nhân (Ngày/Tuần)</strong>, danh
@@ -1598,6 +1634,21 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
 
                       <td className="py-3 px-2.5 sm:px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          {canShowPasswordButton(reader.email) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openReaderPasswordModal(reader);
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-500 text-amber-900 hover:text-white dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-600 dark:hover:text-white text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer border border-amber-300 dark:border-amber-700 whitespace-nowrap shrink-0"
+                              title="Đổi hoặc đặt lại mật khẩu cho tài khoản này"
+                            >
+                              <KeyRound className="w-3 h-3 shrink-0" />
+                              <span>Đổi MK</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1844,13 +1895,26 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedProfile(null)}
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {canShowPasswordButton(selectedProfile.email) && (
+                  <button
+                    type="button"
+                    onClick={() => openReaderPasswordModal(selectedProfile)}
+                    className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
+                    title="Đổi hoặc đặt lại mật khẩu cho tài khoản này"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    <span>Đổi mật khẩu</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedProfile(null)}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Modal Sub-navigation Tabs */}
@@ -2303,6 +2367,32 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
                     </div>
                   )}
 
+                  {canShowPasswordButton(selectedProfile.email) && (
+                    <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-300/80 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-sm text-stone-900 dark:text-white flex items-center gap-2">
+                          <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span>Đổi / Đặt lại mật khẩu tài khoản</span>
+                        </h4>
+                        <p className="text-[11px] text-stone-600 dark:text-slate-400 mt-0.5 truncate">
+                          {selectedProfile.email &&
+                          selectedProfile.email.includes('@') &&
+                          !selectedProfile.email.endsWith('@readplus.local')
+                            ? `Tài khoản: ${selectedProfile.email}`
+                            : 'Hồ sơ này chưa có email đăng nhập hợp lệ.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openReaderPasswordModal(selectedProfile)}
+                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Đổi / Đặt lại mật khẩu</span>
+                      </button>
+                    </div>
+                  )}
+
                   {/* Form thêm phiên đọc / cuốn sách riêng cho học sinh này */}
                   <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-800/60 space-y-4">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2749,6 +2839,19 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
         onClose={() => setShowForensicRecoveryModal(false)}
         readers={readers}
         onCommitComplete={handleForensicCommitComplete}
+      />
+
+      <AdminPasswordModal
+        target={passwordModalTarget}
+        currentAdminEmail={user?.email}
+        getAdminHeaders={getAdminAuthHeaders}
+        onClose={() => setPasswordModalTarget(null)}
+        onSuccess={({ message }) => {
+          setCleanSuccessBanner(message);
+          if (selectedProfile) {
+            setProfileEditMessage(message);
+          }
+        }}
       />
     </div>
   );

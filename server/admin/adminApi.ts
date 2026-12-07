@@ -450,14 +450,93 @@ adminRouter.get("/notifications", requireAdmin, asyncRoute(async (_req: AdminReq
   }
 }));
 
+async function findOrProvisionAuthUser(
+  users: StoredUser[],
+  opts: { targetId?: string; email?: string; defaultMustChange: boolean }
+): Promise<StoredUser | null> {
+  const cleanId = String(opts.targetId || "").trim();
+  const cleanEmail = String(opts.email || "").trim().toLowerCase();
+
+  const existing = users.find(
+    (u) =>
+      (cleanId && u.id === cleanId) ||
+      (cleanEmail && String(u.email || "").trim().toLowerCase() === cleanEmail)
+  );
+  if (existing) {
+    return existing;
+  }
+
+  let sqlMatch: Record<string, unknown> | undefined;
+  try {
+    const sqlUsers = await listAllSqlUsers();
+    sqlMatch = sqlUsers.find((row) => {
+      if (!row || row.mergedIntoUid) return false;
+      const rowUid = String(row.uid || row.id || "").trim();
+      const rowEmail = String(row.email || "").trim().toLowerCase();
+      return (
+        (cleanId && rowUid === cleanId) ||
+        (cleanEmail && rowEmail === cleanEmail)
+      );
+    });
+  } catch {
+    // Ignore SQL lookup error if local auth user is missing
+  }
+
+  const sqlEmail = String(sqlMatch?.email || cleanEmail || "").trim().toLowerCase();
+  if (!sqlMatch || !sqlEmail.includes("@") || sqlEmail.endsWith("@readplus.local")) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  const sqlName = String(sqlMatch.name || sqlEmail).trim() || sqlEmail;
+  const provisioned: StoredUser = {
+    id: String(sqlMatch.uid || sqlMatch.id || cleanId).trim() || cleanId || `user-${Date.now()}`,
+    name: sqlName,
+    email: sqlEmail,
+    passwordHash: "",
+    passwordSalt: "",
+    role: "reader",
+    avatar:
+      String(sqlMatch.avatar || "").trim() ||
+      `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(sqlName)}&backgroundColor=e0e7ff`,
+    readingStreak: Number(sqlMatch.readingStreak) || 1,
+    dailyReadingGoalMinutes: 20,
+    preferredTheme: "sepia",
+    isBanned: false,
+    mustChangePassword: opts.defaultMustChange,
+    createdAt: String(sqlMatch.createdAt || now),
+    lastLoginAt: String(sqlMatch.updatedAt || now),
+  };
+  users.push(provisioned);
+  return provisioned;
+}
+
 // Reset a user's password back to the shared initial password and force a change.
 adminRouter.post("/users/reset-password", requireAdmin, asyncRoute(async (req: AdminRequest, res: Response) => {
-  const { email } = (req.body || {}) as { email?: string };
-  const target = String(email || "").trim().toLowerCase();
-  if (!target) return res.status(400).json({ error: "Thiếu email người dùng." });
+  const { email, id } = (req.body || {}) as { email?: unknown; id?: unknown };
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const targetId = String(id || "").trim();
+  if (!cleanEmail && !targetId) {
+    return res.status(400).json({ error: "Thiếu email hoặc mã người dùng." });
+  }
+  if (
+    cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase() &&
+    req.adminUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return res.status(403).json({
+      error: "Chỉ Chủ sở hữu hệ thống mới được đặt lại mật khẩu của tài khoản này.",
+    });
+  }
+
   const users = await loadUsers();
-  const user = users.find((u) => u.email.toLowerCase() === target);
-  if (!user) return res.status(404).json({ error: "Không tìm thấy tài khoản với email này." });
+  const user = await findOrProvisionAuthUser(users, {
+    targetId,
+    email: cleanEmail,
+    defaultMustChange: true,
+  });
+  if (!user) {
+    return res.status(404).json({ error: "Không tìm thấy tài khoản có email hợp lệ để đặt lại mật khẩu." });
+  }
   if (
     user.email.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase() &&
     req.adminUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()
@@ -491,53 +570,25 @@ adminRouter.put("/users/:id/password", requireAdmin, asyncRoute(async (req: Admi
     return res.status(400).json({ error: "Mật khẩu mới phải có ít nhất 8 ký tự." });
   }
   const cleanEmail = String(email || "").trim().toLowerCase();
+  if (
+    cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase() &&
+    req.adminUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return res.status(403).json({
+      error: "Chỉ Chủ sở hữu hệ thống mới được đổi mật khẩu của tài khoản này.",
+    });
+  }
+
   const users = await loadUsers();
-  let target = users.find(
-    (u) => u.id === targetId || (cleanEmail && u.email.toLowerCase() === cleanEmail)
-  );
-
+  const target = await findOrProvisionAuthUser(users, {
+    targetId,
+    email: cleanEmail,
+    defaultMustChange: Boolean(mustChangePassword),
+  });
   if (!target) {
-    let sqlMatch: Record<string, unknown> | undefined;
-    try {
-      const sqlUsers = await listAllSqlUsers();
-      sqlMatch = sqlUsers.find((row) => {
-        if (!row || row.mergedIntoUid) return false;
-        const rowUid = String(row.uid || row.id || "").trim();
-        const rowEmail = String(row.email || "").trim().toLowerCase();
-        return rowUid === targetId || (cleanEmail && rowEmail === cleanEmail);
-      });
-    } catch {
-      // Ignore SQL lookup error if local auth user is missing
-    }
-
-    const sqlEmail = String(sqlMatch?.email || cleanEmail || "").trim().toLowerCase();
-    if (!sqlMatch || !sqlEmail.includes("@") || sqlEmail.endsWith("@readplus.local")) {
-      return res.status(404).json({
-        error: "Không tìm thấy tài khoản có email hợp lệ để đặt mật khẩu.",
-      });
-    }
-
-    const now = new Date().toISOString();
-    const sqlName = String(sqlMatch.name || sqlEmail).trim() || sqlEmail;
-    target = {
-      id: String(sqlMatch.uid || sqlMatch.id || targetId).trim() || targetId,
-      name: sqlName,
-      email: sqlEmail,
-      passwordHash: "",
-      passwordSalt: "",
-      role: "reader",
-      avatar:
-        String(sqlMatch.avatar || "").trim() ||
-        `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(sqlName)}&backgroundColor=e0e7ff`,
-      readingStreak: Number(sqlMatch.readingStreak) || 1,
-      dailyReadingGoalMinutes: 20,
-      preferredTheme: "sepia",
-      isBanned: false,
-      mustChangePassword: Boolean(mustChangePassword),
-      createdAt: String(sqlMatch.createdAt || now),
-      lastLoginAt: String(sqlMatch.updatedAt || now),
-    };
-    users.push(target);
+    return res.status(404).json({
+      error: "Không tìm thấy tài khoản có email hợp lệ để đặt mật khẩu.",
+    });
   }
 
   if (

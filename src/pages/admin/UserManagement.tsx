@@ -10,12 +10,12 @@ import {
   AlertCircle,
   UserCog,
   KeyRound,
-  Eye,
-  EyeOff,
-  X,
-  Sparkles,
 } from "lucide-react";
 import { ADMIN_EMAIL, useAuth } from "../../contexts/AuthContext";
+import {
+  AdminPasswordModal,
+  AdminPasswordUpdatedUser,
+} from "../../components/admin/AdminPasswordModal";
 
 interface ManagedUser {
   id: string;
@@ -36,15 +36,6 @@ interface UserManagementProps {
   getAdminHeaders: () => Promise<Record<string, string>>;
 }
 
-function generateStrongPassword(length = 10): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$";
-  let result = "";
-  for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
-}
-
 export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders }) => {
   const { user: authUser } = useAuth();
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -54,14 +45,10 @@ export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders 
   const [passwordFilter, setPasswordFilter] = useState<"all" | "default_pwd" | "must_change">("all");
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
-
   const [passwordModalUser, setPasswordModalUser] = useState<ManagedUser | null>(null);
-  const [modalNewPassword, setModalNewPassword] = useState<string>("");
-  const [modalConfirmPassword, setModalConfirmPassword] = useState<string>("");
-  const [modalMustChange, setModalMustChange] = useState<boolean>(true);
-  const [showModalPassword, setShowModalPassword] = useState<boolean>(false);
-  const [modalError, setModalError] = useState<string | null>(null);
-  const [isSavingPassword, setIsSavingPassword] = useState<boolean>(false);
+
+  const isViewerOwner =
+    String(authUser?.email || "").trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
 
   const showFeedback = (type: "ok" | "err", text: string) => {
     setFeedback({ type, text });
@@ -93,7 +80,8 @@ export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders 
   }, [fetchUsers]);
 
   const handleToggleRole = async (user: ManagedUser) => {
-    if (user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+    const cleanEmail = String(user.email || "").trim().toLowerCase();
+    if (cleanEmail === ADMIN_EMAIL.toLowerCase()) {
       showFeedback("err", "Tài khoản Chủ sở hữu hệ thống luôn giữ vai trò Quản trị viên (Admin).");
       return;
     }
@@ -124,7 +112,8 @@ export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders 
   };
 
   const handleToggleBan = async (user: ManagedUser) => {
-    if (user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+    const cleanEmail = String(user.email || "").trim().toLowerCase();
+    if (cleanEmail === ADMIN_EMAIL.toLowerCase()) {
       showFeedback("err", "Không thể khóa tài khoản Chủ sở hữu hệ thống.");
       return;
     }
@@ -154,116 +143,34 @@ export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders 
     }
   };
 
-  const openPasswordModal = (target: ManagedUser) => {
-    const isSelf =
-      Boolean(authUser?.email) &&
-      target.email.toLowerCase() === String(authUser?.email || "").toLowerCase();
-    setPasswordModalUser(target);
-    setModalNewPassword("");
-    setModalConfirmPassword("");
-    setModalMustChange(!isSelf);
-    setShowModalPassword(false);
-    setModalError(null);
-  };
-
-  const closePasswordModal = () => {
-    if (isSavingPassword) return;
-    setPasswordModalUser(null);
-    setModalError(null);
-  };
-
-  const handleSaveUserPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!passwordModalUser) return;
-    setModalError(null);
-
-    if (modalNewPassword.length < 8) {
-      setModalError("Mật khẩu mới phải có ít nhất 8 ký tự.");
-      return;
-    }
-    if (modalNewPassword !== modalConfirmPassword) {
-      setModalError("Xác nhận mật khẩu mới không khớp.");
-      return;
-    }
-
-    setIsSavingPassword(true);
-    try {
-      const headers = await getAdminHeaders();
-      const res = await fetch(
-        `/api/admin/users/${encodeURIComponent(passwordModalUser.id)}/password`,
-        {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            ...headers,
-          },
-          body: JSON.stringify({
-            newPassword: modalNewPassword,
-            mustChangePassword: modalMustChange,
-            email: passwordModalUser.email,
-          }),
-        }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.user) {
-        setUsers((prev) =>
-          prev.map((u) =>
-            u.id === passwordModalUser.id ||
-            u.email.toLowerCase() === passwordModalUser.email.toLowerCase()
-              ? data.user
-              : u
-          )
-        );
-        setPasswordModalUser(null);
-        showFeedback("ok", data.message || `Đã đổi mật khẩu cho ${passwordModalUser.email}.`);
-      } else {
-        setModalError(data.error || "Không thể đổi mật khẩu.");
-      }
-    } catch {
-      setModalError("Lỗi kết nối máy chủ khi đổi mật khẩu.");
-    } finally {
-      setIsSavingPassword(false);
-    }
-  };
-
-  const handleResetToDefaultPassword = async () => {
-    if (!passwordModalUser) return;
-    setModalError(null);
-    setIsSavingPassword(true);
-    try {
-      const headers = await getAdminHeaders();
-      const res = await fetch("/api/admin/users/reset-password", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...headers,
-        },
-        body: JSON.stringify({ email: passwordModalUser.email }),
+  const handlePasswordModalSuccess = (result: {
+    message: string;
+    user?: AdminPasswordUpdatedUser;
+  }) => {
+    const targetSnapshot = passwordModalUser;
+    if (result.user) {
+      const updatedUser = result.user;
+      const updatedEmail = String(updatedUser.email || "").trim().toLowerCase();
+      setUsers((prev) => {
+        let matched = false;
+        const next = prev.map((u) => {
+          const uEmail = String(u.email || "").trim().toLowerCase();
+          if (
+            u.id === updatedUser.id ||
+            (targetSnapshot && u.id === targetSnapshot.id) ||
+            (updatedEmail && uEmail === updatedEmail)
+          ) {
+            matched = true;
+            return { ...u, ...updatedUser };
+          }
+          return u;
+        });
+        return matched ? next : prev;
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        if (data.user) {
-          setUsers((prev) =>
-            prev.map((u) =>
-              u.id === passwordModalUser.id ||
-              u.email.toLowerCase() === passwordModalUser.email.toLowerCase()
-                ? data.user
-                : u
-            )
-          );
-        } else {
-          void fetchUsers();
-        }
-        setPasswordModalUser(null);
-        showFeedback("ok", data.message || `Đã đặt lại mật khẩu cho ${passwordModalUser.email}.`);
-      } else {
-        setModalError(data.error || "Không thể đặt lại mật khẩu mặc định.");
-      }
-    } catch {
-      setModalError("Lỗi kết nối máy chủ khi đặt lại mật khẩu.");
-    } finally {
-      setIsSavingPassword(false);
+    } else {
+      void fetchUsers();
     }
+    showFeedback("ok", result.message);
   };
 
   const defaultPwdCount = React.useMemo(
@@ -281,10 +188,13 @@ export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders 
       if (passwordFilter === "default_pwd" && !u.usesDefaultPassword) return false;
       if (passwordFilter === "must_change" && !u.mustChangePassword) return false;
       if (!q) return true;
+      const safeName = String(u.name || "").toLowerCase();
+      const safeEmail = String(u.email || "").toLowerCase();
+      const safeId = String(u.id || "").toLowerCase();
       return (
-        u.name.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
-        u.id.toLowerCase().includes(q)
+        safeName.includes(q) ||
+        safeEmail.includes(q) ||
+        safeId.includes(q)
       );
     });
   }, [users, searchQuery, passwordFilter]);
@@ -309,7 +219,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders 
             Quản lý Độc giả (User Management)
           </h2>
           <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400 mt-1">
-            Danh sách tài khoản đã đăng ký, phân quyền Quản trị viên (Reader ↔ Admin) và khóa tài khoản vi phạm (Ban/Unban).
+            Danh sách tài khoản đã đăng ký, đổi hoặc đặt lại mật khẩu, phân quyền (Reader ↔ Admin) và khóa tài khoản (Ban/Unban).
           </p>
         </div>
         <button
@@ -424,310 +334,322 @@ export const UserManagement: React.FC<UserManagementProps> = ({ getAdminHeaders 
         </div>
       </div>
 
-      {/* Users Table */}
+      {/* Users List / Table */}
       <div className="rounded-xl bg-white dark:bg-[#0F172A] border border-stone-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-stone-50 dark:bg-slate-800/70 border-b border-stone-200/80 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-slate-400">
-                <th className="py-3.5 px-4">ID</th>
-                <th className="py-3.5 px-4">Tên độc giả</th>
-                <th className="py-3.5 px-4">Email</th>
-                <th className="py-3.5 px-4">Vai trò</th>
-                <th className="py-3.5 px-4">Ngày tham gia</th>
-                <th className="py-3.5 px-4 text-right">Hành động</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-200/70 dark:divide-slate-800 text-xs sm:text-sm">
+        {isLoading && users.length === 0 ? (
+          <div className="p-10 text-center text-xs sm:text-sm font-semibold text-stone-500 dark:text-slate-400">
+            Đang tải danh sách tài khoản...
+          </div>
+        ) : filteredUsers.length === 0 ? (
+          <div className="p-10 text-center text-xs sm:text-sm font-semibold text-stone-500 dark:text-slate-400">
+            {loadError
+              ? "Chưa thể tải danh sách tài khoản. Vui lòng bấm Thử lại ở trên."
+              : "Không tìm thấy tài khoản nào khớp với bộ lọc hiện tại."}
+          </div>
+        ) : (
+          <>
+            {/* Mobile / Tablet Card View */}
+            <div className="md:hidden divide-y divide-stone-200/70 dark:divide-slate-800">
               {filteredUsers.map((u) => {
-                const isOwner = u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                const isOwner =
+                  String(u.email || "").trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                const canChangePassword = !isOwner || isViewerOwner;
                 return (
-                  <tr
+                  <div
                     key={u.id}
-                    className={`transition-colors ${
+                    className={`p-4 space-y-3 ${
                       u.isBanned
                         ? "bg-rose-50/40 dark:bg-rose-950/20"
-                        : "hover:bg-stone-50/80 dark:hover:bg-slate-800/40"
+                        : "hover:bg-stone-50/60 dark:hover:bg-slate-800/30"
                     }`}
                   >
-                    <td className="py-4 px-4 align-middle font-mono text-xs text-stone-500 dark:text-slate-400">
-                      {u.id}
-                    </td>
-
-                    <td className="py-4 px-4 align-middle">
-                      <div className="flex items-center gap-2.5">
-                        <img
-                          src={
-                            u.avatar ||
-                            `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(u.name)}`
-                          }
-                          alt={u.name}
-                          className="w-8 h-8 rounded-full object-cover border border-stone-200 dark:border-slate-700 bg-stone-100 shrink-0"
-                        />
-                        <div>
-                          <div className="font-bold text-stone-900 dark:text-white flex flex-wrap items-center gap-1.5">
-                            <span>{u.name}</span>
-                            {u.isBanned && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">
-                                Đã khóa
-                              </span>
-                            )}
-                            {u.usesDefaultPassword && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700">
-                                Còn MK readplus2026
-                              </span>
-                            )}
-                            {u.mustChangePassword && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
-                                Chờ đổi MK
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-stone-400 dark:text-slate-500">
-                            Streak: {u.readingStreak || 1} ngày
-                          </div>
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={
+                          u.avatar ||
+                          `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(u.name || "reader")}`
+                        }
+                        alt={u.name}
+                        className="w-10 h-10 rounded-full object-cover border border-stone-200 dark:border-slate-700 bg-stone-100 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-sm text-stone-900 dark:text-white break-words">
+                            {u.name}
+                          </span>
+                          {u.role === "admin" ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#1B4332] text-white dark:bg-emerald-500 dark:text-slate-950">
+                              <ShieldCheck className="w-3 h-3" />
+                              <span>Admin</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700">
+                              Reader
+                            </span>
+                          )}
+                          {u.isBanned && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">
+                              Đã khóa
+                            </span>
+                          )}
+                          {u.usesDefaultPassword && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700">
+                              Còn MK readplus2026
+                            </span>
+                          )}
+                          {u.mustChangePassword && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                              Chờ đổi MK
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono text-stone-600 dark:text-slate-300 break-all">
+                          {u.email}
+                        </div>
+                        <div className="text-[11px] text-stone-400 dark:text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          <span className="font-mono truncate max-w-[160px]" title={u.id}>
+                            ID: {u.id}
+                          </span>
+                          <span>Tham gia: {formatDate(u.createdAt)}</span>
+                          <span>Streak: {u.readingStreak || 1} ngày</span>
                         </div>
                       </div>
-                    </td>
+                    </div>
 
-                    <td className="py-4 px-4 align-middle font-mono text-xs text-stone-700 dark:text-slate-300">
-                      {u.email}
-                    </td>
-
-                    <td className="py-4 px-4 align-middle">
-                      {u.role === "admin" ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-[#1B4332] text-white dark:bg-emerald-500 dark:text-slate-950">
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Admin</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-stone-100 dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700">
-                          <span>Reader</span>
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="py-4 px-4 align-middle text-xs text-stone-600 dark:text-slate-400 tabular-nums">
-                      {formatDate(u.createdAt)}
-                    </td>
-
-                    <td className="py-4 px-4 align-middle text-right">
-                      <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {canChangePassword && (
                         <button
                           type="button"
                           disabled={processingId === u.id}
-                          onClick={() => openPasswordModal(u)}
-                          className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#1B4332] dark:hover:border-emerald-400 text-xs font-bold text-stone-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                          onClick={() => setPasswordModalUser(u)}
+                          className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 hover:bg-amber-500 text-amber-900 hover:text-white dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-600 dark:hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                           title="Đổi hoặc đặt lại mật khẩu cho tài khoản này"
                         >
-                          <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                          <KeyRound className="w-3.5 h-3.5 shrink-0" />
                           <span>Đổi mật khẩu</span>
                         </button>
+                      )}
 
-                        {isOwner ? (
-                          <span className="text-xs font-bold text-[#1B4332] dark:text-emerald-400 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800">
-                            Chủ sở hữu hệ thống
-                          </span>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              disabled={processingId === u.id}
-                              onClick={() => handleToggleRole(u)}
-                              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#1B4332] dark:hover:border-emerald-400 text-xs font-bold text-stone-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-                              title="Đổi vai trò giữa Reader và Admin"
-                            >
-                              <UserCog className="w-3.5 h-3.5 text-[#1B4332] dark:text-emerald-400" />
-                              <span>
-                                {u.role === "admin" ? "Chuyển thành Reader" : "Cấp quyền Admin"}
-                              </span>
-                            </button>
+                      {isOwner ? (
+                        <span className="text-xs font-bold text-[#1B4332] dark:text-emerald-400 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800">
+                          Chủ sở hữu hệ thống
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={processingId === u.id}
+                            onClick={() => handleToggleRole(u)}
+                            className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#1B4332] dark:hover:border-emerald-400 text-xs font-bold text-stone-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                            title="Đổi vai trò giữa Reader và Admin"
+                          >
+                            <UserCog className="w-3.5 h-3.5 text-[#1B4332] dark:text-emerald-400 shrink-0" />
+                            <span>
+                              {u.role === "admin" ? "Chuyển thành Reader" : "Cấp quyền Admin"}
+                            </span>
+                          </button>
 
-                            <button
-                              type="button"
-                              disabled={processingId === u.id}
-                              onClick={() => handleToggleBan(u)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
-                                u.isBanned
-                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                                  : "bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-600 text-rose-700 dark:text-rose-300 hover:text-white border border-rose-200 dark:border-rose-800/70"
-                              }`}
-                            >
-                              {u.isBanned ? (
-                                <>
-                                  <Unlock className="w-3.5 h-3.5" />
-                                  <span>Mở khóa (Unban)</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Ban className="w-3.5 h-3.5" />
-                                  <span>Khóa tài khoản</span>
-                                </>
-                              )}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
+                          <button
+                            type="button"
+                            disabled={processingId === u.id}
+                            onClick={() => handleToggleBan(u)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                              u.isBanned
+                                ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                                : "bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-600 text-rose-700 dark:text-rose-300 hover:text-white border border-rose-200 dark:border-rose-800/70"
+                            }`}
+                          >
+                            {u.isBanned ? (
+                              <>
+                                <Unlock className="w-3.5 h-3.5 shrink-0" />
+                                <span>Mở khóa (Unban)</span>
+                              </>
+                            ) : (
+                              <>
+                                <Ban className="w-3.5 h-3.5 shrink-0" />
+                                <span>Khóa tài khoản</span>
+                              </>
+                            )}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
                 );
               })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Modal Đổi mật khẩu tài khoản */}
-      {passwordModalUser && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="admin-change-password-title"
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0F172A] border border-stone-200 dark:border-slate-700 shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 bg-stone-50 dark:bg-slate-800/70 border-b border-stone-200 dark:border-slate-700 flex items-start justify-between gap-3">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Quản lý mật khẩu tài khoản</span>
-                </div>
-                <h3
-                  id="admin-change-password-title"
-                  className="text-base font-bold text-stone-900 dark:text-white mt-0.5"
-                >
-                  Đổi mật khẩu: {passwordModalUser.name}
-                </h3>
-                <p className="text-xs font-mono text-stone-500 dark:text-slate-400 mt-0.5">
-                  {passwordModalUser.email}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closePasswordModal}
-                disabled={isSavingPassword}
-                aria-label="Đóng"
-                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-slate-200 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
             </div>
 
-            <form onSubmit={handleSaveUserPassword} className="p-5 space-y-4">
-              {passwordModalUser.usesDefaultPassword && (
-                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 font-medium">
-                  Tài khoản này hiện đang dùng mật khẩu chung <code>readplus2026</code>. Nên đặt mật khẩu mới ngay để bảo mật.
-                </div>
-              )}
+            {/* Compact Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-stone-50 dark:bg-slate-800/70 border-b border-stone-200/80 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-slate-400">
+                    <th className="py-3.5 px-4">Độc giả</th>
+                    <th className="py-3.5 px-4">Email</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Vai trò &amp; Tham gia</th>
+                    <th className="py-3.5 px-4 text-right">Hành động</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-200/70 dark:divide-slate-800 text-xs sm:text-sm">
+                  {filteredUsers.map((u) => {
+                    const isOwner =
+                      String(u.email || "").trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                    const canChangePassword = !isOwner || isViewerOwner;
+                    return (
+                      <tr
+                        key={u.id}
+                        className={`transition-colors ${
+                          u.isBanned
+                            ? "bg-rose-50/40 dark:bg-rose-950/20"
+                            : "hover:bg-stone-50/80 dark:hover:bg-slate-800/40"
+                        }`}
+                      >
+                        <td className="py-3.5 px-4 align-middle">
+                          <div className="flex items-center gap-2.5">
+                            <img
+                              src={
+                                u.avatar ||
+                                `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(u.name || "reader")}`
+                              }
+                              alt={u.name}
+                              className="w-8 h-8 rounded-full object-cover border border-stone-200 dark:border-slate-700 bg-stone-100 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-stone-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                                <span>{u.name}</span>
+                                {u.isBanned && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">
+                                    Đã khóa
+                                  </span>
+                                )}
+                                {u.usesDefaultPassword && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700">
+                                    Còn MK readplus2026
+                                  </span>
+                                )}
+                                {u.mustChangePassword && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                                    Chờ đổi MK
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-stone-400 dark:text-slate-500 flex flex-wrap items-center gap-x-2">
+                                <span
+                                  className="font-mono truncate max-w-[140px]"
+                                  title={u.id}
+                                >
+                                  ID: {u.id}
+                                </span>
+                                <span>• Streak: {u.readingStreak || 1} ngày</span>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-bold text-stone-700 dark:text-slate-300">
-                    Mật khẩu mới (tối thiểu 8 ký tự)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const generated = generateStrongPassword(10);
-                      setModalNewPassword(generated);
-                      setModalConfirmPassword(generated);
-                      setShowModalPassword(true);
-                    }}
-                    className="text-[11px] font-bold text-[#1B4332] dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>Tạo MK ngẫu nhiên</span>
-                  </button>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showModalPassword ? "text" : "password"}
-                    required
-                    minLength={8}
-                    value={modalNewPassword}
-                    onChange={(e) => setModalNewPassword(e.target.value)}
-                    placeholder="Nhập mật khẩu mới..."
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/80 text-xs sm:text-sm text-stone-900 dark:text-white focus:outline-none focus:border-[#2D6A4F]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowModalPassword((prev) => !prev)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 cursor-pointer"
-                  >
-                    {showModalPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
+                        <td className="py-3.5 px-4 align-middle font-mono text-xs text-stone-700 dark:text-slate-300">
+                          <span
+                            className="block truncate max-w-[220px]"
+                            title={u.email}
+                          >
+                            {u.email}
+                          </span>
+                        </td>
 
-              <div>
-                <label className="block text-xs font-bold text-stone-700 dark:text-slate-300 mb-1.5">
-                  Xác nhận mật khẩu mới
-                </label>
-                <input
-                  type={showModalPassword ? "text" : "password"}
-                  required
-                  minLength={8}
-                  value={modalConfirmPassword}
-                  onChange={(e) => setModalConfirmPassword(e.target.value)}
-                  placeholder="Nhập lại mật khẩu mới..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/80 text-xs sm:text-sm text-stone-900 dark:text-white focus:outline-none focus:border-[#2D6A4F]"
-                />
-              </div>
+                        <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                          <div className="flex flex-col items-start gap-1">
+                            {u.role === "admin" ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#1B4332] text-white dark:bg-emerald-500 dark:text-slate-950">
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>Admin</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-stone-100 dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700">
+                                <span>Reader</span>
+                              </span>
+                            )}
+                            <span className="text-[11px] text-stone-500 dark:text-slate-400 tabular-nums">
+                              {formatDate(u.createdAt)}
+                            </span>
+                          </div>
+                        </td>
 
-              <label className="flex items-start gap-2.5 text-xs text-stone-700 dark:text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={modalMustChange}
-                  onChange={(e) => setModalMustChange(e.target.checked)}
-                  className="mt-0.5 rounded border-stone-300 text-[#1B4332] focus:ring-[#2D6A4F]"
-                />
-                <span>
-                  Yêu cầu người dùng tự đổi mật khẩu riêng ở lần đăng nhập kế tiếp
-                </span>
-              </label>
+                        <td className="py-3.5 px-4 align-middle text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                            {canChangePassword && (
+                              <button
+                                type="button"
+                                disabled={processingId === u.id}
+                                onClick={() => setPasswordModalUser(u)}
+                                className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 hover:bg-amber-500 text-amber-900 hover:text-white dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-600 dark:hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                title="Đổi hoặc đặt lại mật khẩu cho tài khoản này"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                                <span>Đổi mật khẩu</span>
+                              </button>
+                            )}
 
-              {modalError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{modalError}</span>
-                </div>
-              )}
+                            {isOwner ? (
+                              <span className="text-xs font-bold text-[#1B4332] dark:text-emerald-400 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+                                Chủ sở hữu hệ thống
+                              </span>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={processingId === u.id}
+                                  onClick={() => handleToggleRole(u)}
+                                  className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#1B4332] dark:hover:border-emerald-400 text-xs font-bold text-stone-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                  title="Đổi vai trò giữa Reader và Admin"
+                                >
+                                  <UserCog className="w-3.5 h-3.5 text-[#1B4332] dark:text-emerald-400 shrink-0" />
+                                  <span>
+                                    {u.role === "admin" ? "Chuyển thành Reader" : "Cấp quyền Admin"}
+                                  </span>
+                                </button>
 
-              <div className="flex flex-col gap-2 pt-1">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={isSavingPassword}
-                    className="flex-1 py-2.5 px-4 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {isSavingPassword ? "Đang cập nhật..." : "Lưu mật khẩu mới"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closePasswordModal}
-                    disabled={isSavingPassword}
-                    className="px-4 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 text-xs font-semibold text-stone-700 dark:text-slate-300 hover:bg-stone-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Hủy
-                  </button>
-                </div>
+                                <button
+                                  type="button"
+                                  disabled={processingId === u.id}
+                                  onClick={() => handleToggleBan(u)}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                                    u.isBanned
+                                      ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                                      : "bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-600 text-rose-700 dark:text-rose-300 hover:text-white border border-rose-200 dark:border-rose-800/70"
+                                  }`}
+                                >
+                                  {u.isBanned ? (
+                                    <>
+                                      <Unlock className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Mở khóa (Unban)</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Ban className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Khóa tài khoản</span>
+                                    </>
+                                  )}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
 
-                {passwordModalUser.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase() &&
-                  passwordModalUser.hasLocalAuthAccount !== false && (
-                    <button
-                      type="button"
-                      disabled={isSavingPassword}
-                      onClick={handleResetToDefaultPassword}
-                      className="w-full py-2 px-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      Đặt lại về MK mặc định (readplus2026) &amp; bắt buộc đổi
-                    </button>
-                  )}
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AdminPasswordModal
+        target={passwordModalUser}
+        currentAdminEmail={authUser?.email}
+        getAdminHeaders={getAdminHeaders}
+        onClose={() => setPasswordModalUser(null)}
+        onSuccess={handlePasswordModalSuccess}
+      />
     </div>
   );
 };

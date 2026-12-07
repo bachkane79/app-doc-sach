@@ -186,7 +186,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     {
       id: "users",
       label: "Quản lý Độc giả",
-      subtitle: "Phân quyền & Khóa tài khoản",
+      subtitle: "Đổi mật khẩu, phân quyền & khóa",
       icon: Users,
     },
     {
@@ -313,6 +313,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 externalReaders={readers}
                 readersVersion={readersVersion}
                 onRestoreData={onRestoreData}
+                onOpenUserManagement={() => setActiveModule("users")}
               />
             )}
 
