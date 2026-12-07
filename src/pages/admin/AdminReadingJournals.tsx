@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -38,6 +39,8 @@ export const AdminReadingJournals: React.FC = () => {
   const [adminNoteDraft, setAdminNoteDraft] = useState('');
   const [isSavingNote, setIsSavingNote] = useState(false);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -45,8 +48,19 @@ export const AdminReadingJournals: React.FC = () => {
     void (async () => {
       setIsRefreshing(true);
       try {
-        const latest = await fetchAllReadingJournalsOnce();
-        if (active) setJournals(latest);
+        const latest = await fetchAllReadingJournalsOnce({ throwOnError: true });
+        if (active) {
+          setJournals(latest);
+          setLoadError(null);
+        }
+      } catch (err) {
+        if (active) {
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Không thể tải danh sách nhật ký từ máy chủ.';
+          setLoadError(msg);
+        }
       } finally {
         if (active) setIsRefreshing(false);
       }
@@ -59,10 +73,19 @@ export const AdminReadingJournals: React.FC = () => {
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
     try {
-      const latest = await fetchAllReadingJournalsOnce();
+      const latest = await fetchAllReadingJournalsOnce({ throwOnError: true });
       setJournals(latest);
+      setLoadError(null);
+      setActionError(null);
       setFeedbackToast('Đã đồng bộ danh sách nhật ký đọc sách mới nhất.');
       setTimeout(() => setFeedbackToast(null), 3000);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể tải danh sách nhật ký từ máy chủ.';
+      setFeedbackToast(null);
+      setLoadError(msg);
     } finally {
       setIsRefreshing(false);
     }
@@ -103,19 +126,24 @@ export const AdminReadingJournals: React.FC = () => {
   const handleOpenJournalModal = async (journal: ReadingJournalDoc) => {
     setSelectedJournal(journal);
     setAdminNoteDraft(journal.adminNote || '');
+    setActionError(null);
 
     if (!journal.adminRead) {
-      const updated = await markReadingJournalReadByAdmin(journal.id);
-      if (updated) {
-        setSelectedJournal(updated);
+      try {
+        const updated = await markReadingJournalReadByAdmin(journal.id, undefined, {
+          throwOnError: true,
+        });
+        const nextDoc = updated || { ...journal, adminRead: true };
+        setSelectedJournal(nextDoc);
         setJournals((prev) =>
-          prev.map((j) => (j.id === updated.id ? updated : j))
+          prev.map((j) => (j.id === nextDoc.id ? nextDoc : j))
         );
-      } else {
-        setSelectedJournal({ ...journal, adminRead: true });
-        setJournals((prev) =>
-          prev.map((j) => (j.id === journal.id ? { ...j, adminRead: true } : j))
-        );
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Không thể đánh dấu đã đọc trên máy chủ.';
+        setActionError(msg);
       }
     }
   };
@@ -124,10 +152,12 @@ export const AdminReadingJournals: React.FC = () => {
     e.preventDefault();
     if (!selectedJournal) return;
     setIsSavingNote(true);
+    setActionError(null);
     try {
       const updated = await markReadingJournalReadByAdmin(
         selectedJournal.id,
-        adminNoteDraft
+        adminNoteDraft,
+        { throwOnError: true }
       );
       const nextDoc: ReadingJournalDoc = updated || {
         ...selectedJournal,
@@ -143,6 +173,13 @@ export const AdminReadingJournals: React.FC = () => {
         `Đã lưu nhận xét cho nhật ký của ${selectedJournal.userName}!`
       );
       setTimeout(() => setFeedbackToast(null), 3500);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'lỗi kết nối hoặc phiên đăng nhập hết hạn.';
+      setFeedbackToast(null);
+      setActionError(`Không thể lưu nhận xét lên máy chủ: ${msg}`);
     } finally {
       setIsSavingNote(false);
     }
@@ -177,6 +214,41 @@ export const AdminReadingJournals: React.FC = () => {
           Làm mới dữ liệu
         </button>
       </div>
+
+      {(loadError || actionError) && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium shadow-sm"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{loadError || actionError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {loadError && (
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                disabled={isRefreshing}
+                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors disabled:opacity-50"
+              >
+                Thử tải lại
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setLoadError(null);
+                setActionError(null);
+              }}
+              aria-label="Đóng thông báo lỗi"
+              className="text-rose-600 hover:text-rose-800 p-1"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {feedbackToast && (
         <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium shadow-sm">

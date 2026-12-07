@@ -144,6 +144,16 @@ const upsertIntoLocalCache = (entry: ReadingJournalDoc, userId?: string): Readin
   return next;
 };
 
+const upsertIntoAdminGlobalCache = (entry: ReadingJournalDoc): ReadingJournalDoc[] => {
+  const existing = readJournalCacheByKey(LOCAL_READING_JOURNALS_KEY);
+  const filtered = existing.filter((j) => j.id !== entry.id);
+  const next = [entry, ...filtered]
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+    .slice(0, MAX_CACHED_READING_JOURNALS);
+  writeLocalJournalsCache(next);
+  return next;
+};
+
 const removeFromLocalCache = (journalId: string, userId?: string): ReadingJournalDoc[] => {
   const scopedKey = getScopedJournalCacheKey(userId);
   const existing = readJournalCacheByKey(scopedKey).filter((j) => j.id !== journalId);
@@ -381,16 +391,20 @@ export const subscribeToStudentReadingJournals = (
   };
 };
 
-export const fetchAllReadingJournalsOnce = async (): Promise<ReadingJournalDoc[]> => {
+export const fetchAllReadingJournalsOnce = async (options?: {
+  throwOnError?: boolean;
+}): Promise<ReadingJournalDoc[]> => {
   try {
     const rawItems = await sqlApiClient.listReadingJournals({ all: true });
-    const remoteItems = rawItems.map((raw) =>
-      normalizeJournalDoc(String(raw.id || ''), raw)
-    );
-    const merged = mergeAndSortJournals(remoteItems, readLocalJournalsCache());
-    writeLocalJournalsCache(merged);
-    return merged;
+    const sortedRemote = rawItems
+      .map((raw) => normalizeJournalDoc(String(raw.id || ''), raw))
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+    writeLocalJournalsCache(sortedRemote);
+    return sortedRemote;
   } catch (err) {
+    if (options?.throwOnError) {
+      throw err;
+    }
     console.warn('Failed to fetch reading_journals from server, using cache:', err);
     return readLocalJournalsCache();
   }
@@ -512,7 +526,8 @@ export const deleteStudentReadingJournal = async (
 
 export const markReadingJournalReadByAdmin = async (
   journalId: string,
-  adminNote?: string
+  adminNote?: string,
+  options?: { throwOnError?: boolean }
 ): Promise<ReadingJournalDoc | null> => {
   const now = Date.now();
   const list = readLocalJournalsCache();
@@ -526,20 +541,25 @@ export const markReadingJournalReadByAdmin = async (
     updates.adminNote = adminNote.trim();
   }
 
-  let updatedEntry: ReadingJournalDoc | null = null;
-  if (target) {
-    updatedEntry = {
-      ...target,
-      ...updates,
-    };
-    upsertIntoLocalCache(updatedEntry);
-  }
-
   try {
-    await sqlApiClient.updateReadingJournal(journalId, stripUndefined(updates));
+    const savedRemote = await sqlApiClient.updateReadingJournal(
+      journalId,
+      stripUndefined(updates)
+    );
+    const updatedEntry: ReadingJournalDoc | null = savedRemote
+      ? normalizeJournalDoc(String(savedRemote.id || journalId), savedRemote)
+      : target
+        ? { ...target, ...updates }
+        : null;
+    if (updatedEntry) {
+      upsertIntoAdminGlobalCache(updatedEntry);
+    }
+    return updatedEntry;
   } catch (err) {
     console.error('markReadingJournalReadByAdmin failed:', err);
+    if (options?.throwOnError) {
+      throw err;
+    }
+    return null;
   }
-
-  return updatedEntry;
 };

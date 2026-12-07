@@ -63,6 +63,28 @@ async function canAccessReader(req: AuthRequest, uid: string): Promise<boolean> 
   });
 }
 
+async function hasPendingOwnKhktRegistration(
+  req: AuthRequest,
+  candidateUid: string
+): Promise<boolean> {
+  if (!req.user?.uid || !candidateUid.startsWith("khkt-cccd-")) return false;
+  const userEmail = req.user.email ? req.user.email.trim().toLowerCase() : "";
+  const registrations = await listRegistrations({
+    uid: req.user.uid,
+    ...(userEmail ? { email: userEmail } : {}),
+  });
+  return registrations.some((registration) => {
+    if (registration.status !== "pending") return false;
+    const regUid = String(registration.uid || "").trim();
+    const regEmail = String(registration.email || "").trim().toLowerCase();
+    const regCccd = String(registration.cccdNumber || "").replace(/\D/g, "");
+    const ownedByUser =
+      regUid === req.user?.uid || Boolean(userEmail && regEmail === userEmail);
+    if (!ownedByUser) return false;
+    return Boolean(regCccd && candidateUid === "khkt-cccd-" + regCccd);
+  });
+}
+
 async function resolveAccessibleJournalFilters(req: AuthRequest): Promise<{
   userIds: string[];
   cccdNumbers: string[];
@@ -377,8 +399,21 @@ sqlDbRouter.post("/reading-journals", requireAuth, async (req: AuthRequest, res:
       return;
     }
     const isAdmin = Boolean(req.user?.isAdmin);
-    const targetUserId = String(payload.userId ?? payload.uid ?? req.user?.uid ?? "").trim();
-    if (!targetUserId || !(await canAccessReader(req, targetUserId))) {
+    const requestedUserId = String(payload.userId ?? payload.uid ?? req.user?.uid ?? "").trim();
+    let targetUserId = "";
+    let usedPendingFallback = false;
+    if (requestedUserId && (await canAccessReader(req, requestedUserId))) {
+      targetUserId = requestedUserId;
+    } else if (
+      !isAdmin &&
+      req.user?.uid &&
+      requestedUserId &&
+      (await hasPendingOwnKhktRegistration(req, requestedUserId))
+    ) {
+      targetUserId = req.user.uid;
+      usedPendingFallback = true;
+    }
+    if (!targetUserId) {
       res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
       return;
     }
@@ -388,6 +423,9 @@ sqlDbRouter.post("/reading-journals", requireAuth, async (req: AuthRequest, res:
       delete safePayload.adminRead;
       delete safePayload.adminNote;
       delete safePayload.reassignedByAdmin;
+      if (usedPendingFallback) {
+        delete safePayload.cccdNumber;
+      }
     }
     const payloadId = String(safePayload.id || "").trim();
     const existing = payloadId ? await getReadingJournalById(payloadId) : null;
