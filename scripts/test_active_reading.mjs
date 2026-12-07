@@ -14,6 +14,8 @@ assert.equal(activeSegmentMs(0, 1000, 750, 0), 1000);
 assert.equal(activeSegmentMs(0, 3_600_000, 1000, 0), 3000);
 assert.equal(activeSegmentMs(0, 200_000, 199_750, 0), 200_000);
 assert.equal(activeSegmentMs(0, 320_000, 319_750, 0), 300_000);
+assert.equal(activeSegmentMs(0, 400_000, 399_750, 0, false), 400_000);
+assert.equal(activeSegmentMs(0, 3_600_000, 1000, 0, false), 3000);
 assert.equal(activeSegmentMs(5000, 4000, 5000, 5000), 0);
 for (const [seconds, minutes] of [[0,0],[5,0],[59,0],[60,1],[119,1],[120,2],[5400,90],[99999,90],[NaN,0],[Infinity,0]]) {
   assert.equal(completedReadingMinutes(seconds), minutes);

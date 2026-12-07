@@ -44,7 +44,10 @@ import {
   saveUsers,
   hashPassword,
   toPublicUser,
+  isUsingDefaultPassword,
+  SHARED_DEFAULT_PASSWORD,
   OWNER_ADMIN_EMAIL,
+  StoredUser,
   UserRole,
 } from "../auth/authService";
 import { INITIAL_BOOKS } from "../../src/data/sampleBooks";
@@ -292,10 +295,18 @@ adminRouter.delete("/uploaded-books/:id", requireAdmin, asyncRoute(async (req: A
 // ============================================================================
 // MODULE 3: QUẢN LÝ ĐỘC GIẢ (USER MANAGEMENT)
 // ============================================================================
+function toAdminUserView(user: StoredUser) {
+  return {
+    ...toPublicUser(user),
+    usesDefaultPassword: isUsingDefaultPassword(user),
+    hasLocalAuthAccount: true,
+  };
+}
+
 adminRouter.get("/users", requireAdmin, asyncRoute(async (_req: AdminRequest, res: Response) => {
   try {
-    const localUsers = (await loadUsers()).map(toPublicUser);
-    const byKey = new Map<string, ReturnType<typeof toPublicUser>>();
+    const localUsers = (await loadUsers()).map(toAdminUserView);
+    const byKey = new Map<string, ReturnType<typeof toAdminUserView>>();
 
     for (const u of localUsers) {
       const key = (u.email || u.id).toLowerCase().trim();
@@ -334,6 +345,8 @@ adminRouter.get("/users", requireAdmin, asyncRoute(async (_req: AdminRequest, re
           dailyReadingGoalMinutes: 20,
           preferredTheme: "light",
           mustChangePassword: Boolean(row.mustChangePassword),
+          usesDefaultPassword: false,
+          hasLocalAuthAccount: false,
           isBanned: false,
           createdAt: String(row.createdAt || new Date().toISOString()),
           lastLoginAt: String(row.updatedAt || row.createdAt || new Date().toISOString()),
@@ -343,7 +356,9 @@ adminRouter.get("/users", requireAdmin, asyncRoute(async (_req: AdminRequest, re
       console.warn("[AdminUsers] Không thể đọc thêm users từ Cloud SQL:", sqlErr);
     }
 
-    return res.json({ users: Array.from(byKey.values()) });
+    const users = Array.from(byKey.values());
+    const defaultPasswordCount = users.filter((u) => u.usesDefaultPassword).length;
+    return res.json({ users, defaultPasswordCount });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -379,7 +394,7 @@ adminRouter.put("/users/:id/role", requireAdmin, asyncRoute(async (req: AdminReq
 
     return res.json({
       success: true,
-      user: toPublicUser(user),
+      user: toAdminUserView(user),
       message: `Đã cập nhật vai trò của ${user.name} thành ${
         nextRole === "admin" ? "Quản trị viên (Admin)" : "Độc giả (Reader)"
       }.`,
@@ -413,7 +428,7 @@ adminRouter.put("/users/:id/ban", requireAdmin, asyncRoute(async (req: AdminRequ
 
     return res.json({
       success: true,
-      user: toPublicUser(user),
+      user: toAdminUserView(user),
       message: nextBanned
         ? `Đã khóa tài khoản ${user.name} (${user.email}). Người dùng này sẽ không thể đăng nhập.`
         : `Đã mở khóa tài khoản ${user.name} (${user.email}).`,
@@ -443,7 +458,15 @@ adminRouter.post("/users/reset-password", requireAdmin, asyncRoute(async (req: A
   const users = await loadUsers();
   const user = users.find((u) => u.email.toLowerCase() === target);
   if (!user) return res.status(404).json({ error: "Không tìm thấy tài khoản với email này." });
-  const { hash, salt } = hashPassword("readplus2026");
+  if (
+    user.email.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase() &&
+    req.adminUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return res.status(403).json({
+      error: "Chỉ Chủ sở hữu hệ thống mới được đặt lại mật khẩu của tài khoản này.",
+    });
+  }
+  const { hash, salt } = hashPassword(SHARED_DEFAULT_PASSWORD);
   user.passwordHash = hash;
   user.passwordSalt = salt;
   user.mustChangePassword = true;
@@ -451,7 +474,91 @@ adminRouter.post("/users/reset-password", requireAdmin, asyncRoute(async (req: A
   return res.json({
     success: true,
     email: user.email,
+    user: toAdminUserView(user),
     message: `Đã đặt lại mật khẩu của ${user.email} về mật khẩu chung và yêu cầu đổi ngay khi đăng nhập.`,
+  });
+}));
+
+// Change a user's password directly by Admin (supports local auth users or provisioning password for SQL-only email users).
+adminRouter.put("/users/:id/password", requireAdmin, asyncRoute(async (req: AdminRequest, res: Response) => {
+  const targetId = String(req.params.id || "").trim();
+  const { newPassword, mustChangePassword, email } = (req.body || {}) as {
+    newPassword?: unknown;
+    mustChangePassword?: unknown;
+    email?: unknown;
+  };
+  if (typeof newPassword !== "string" || newPassword.length < 8) {
+    return res.status(400).json({ error: "Mật khẩu mới phải có ít nhất 8 ký tự." });
+  }
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const users = await loadUsers();
+  let target = users.find(
+    (u) => u.id === targetId || (cleanEmail && u.email.toLowerCase() === cleanEmail)
+  );
+
+  if (!target) {
+    let sqlMatch: Record<string, unknown> | undefined;
+    try {
+      const sqlUsers = await listAllSqlUsers();
+      sqlMatch = sqlUsers.find((row) => {
+        if (!row || row.mergedIntoUid) return false;
+        const rowUid = String(row.uid || row.id || "").trim();
+        const rowEmail = String(row.email || "").trim().toLowerCase();
+        return rowUid === targetId || (cleanEmail && rowEmail === cleanEmail);
+      });
+    } catch {
+      // Ignore SQL lookup error if local auth user is missing
+    }
+
+    const sqlEmail = String(sqlMatch?.email || cleanEmail || "").trim().toLowerCase();
+    if (!sqlMatch || !sqlEmail.includes("@") || sqlEmail.endsWith("@readplus.local")) {
+      return res.status(404).json({
+        error: "Không tìm thấy tài khoản có email hợp lệ để đặt mật khẩu.",
+      });
+    }
+
+    const now = new Date().toISOString();
+    const sqlName = String(sqlMatch.name || sqlEmail).trim() || sqlEmail;
+    target = {
+      id: String(sqlMatch.uid || sqlMatch.id || targetId).trim() || targetId,
+      name: sqlName,
+      email: sqlEmail,
+      passwordHash: "",
+      passwordSalt: "",
+      role: "reader",
+      avatar:
+        String(sqlMatch.avatar || "").trim() ||
+        `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(sqlName)}&backgroundColor=e0e7ff`,
+      readingStreak: Number(sqlMatch.readingStreak) || 1,
+      dailyReadingGoalMinutes: 20,
+      preferredTheme: "sepia",
+      isBanned: false,
+      mustChangePassword: Boolean(mustChangePassword),
+      createdAt: String(sqlMatch.createdAt || now),
+      lastLoginAt: String(sqlMatch.updatedAt || now),
+    };
+    users.push(target);
+  }
+
+  if (
+    target.email.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase() &&
+    req.adminUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return res.status(403).json({
+      error: "Chỉ Chủ sở hữu hệ thống mới được đổi mật khẩu của tài khoản này.",
+    });
+  }
+
+  const { hash, salt } = hashPassword(newPassword);
+  target.passwordHash = hash;
+  target.passwordSalt = salt;
+  target.mustChangePassword = Boolean(mustChangePassword);
+  await saveUsers(users);
+
+  return res.json({
+    success: true,
+    user: toAdminUserView(target),
+    message: `Đã đổi mật khẩu cho ${target.email} thành công.`,
   });
 }));
 

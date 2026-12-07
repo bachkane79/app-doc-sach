@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import {
   LEGACY_READING_JOURNALS_CACHE_KEY,
   MAX_PENDING_READING_JOURNALS,
+  canonicalJournalId,
+  computeUnifiedJournalStats,
+  deduplicateReadingJournals,
   drainPendingJournalQueue,
   getScopedJournalCacheKey,
+  groupJournalsByReader,
+  isLegacySampleJournalId,
   mergeCloudJournalSnapshots,
   mergeJournalEntries,
   removePendingJournalQueueItem,
@@ -89,3 +94,103 @@ assert.equal(bigQueue.length, MAX_PENDING_READING_JOURNALS);
 assert.equal(bigQueue[0].id, "rj_119");
 
 console.log("PASS: journal merge, deleted tombstones, scoped cache keys, and offline queue invariants.");
+
+// 5. Canonical IDs, sample entry filtering, deduplication, unified KPI stats, and transitive reader grouping.
+assert.equal(canonicalJournalId("rj_j-123"), "j-123");
+assert.equal(canonicalJournalId("j-123"), "j-123");
+assert.equal(isLegacySampleJournalId("rj_j-1"), true);
+assert.equal(isLegacySampleJournalId("sample-abc"), true);
+assert.equal(isLegacySampleJournalId("rj_j-999"), false);
+
+const rawMixedJournals = [
+  {
+    id: "j-1",
+    userId: "u-1",
+    userName: "Sample",
+    bookTitle: "Sample Book",
+    content: "Mock",
+    dateKey: "2026-12-01",
+    createdAt: 100,
+  },
+  {
+    id: "j-100",
+    userId: "u-1",
+    userName: "An",
+    userEmail: "an@school.vn",
+    bookTitle: "Tắt Đèn",
+    title: "Cảm nhận 1",
+    content: "Rất hay",
+    dateKey: "2026-12-05",
+    createdAt: 1000,
+    adminRead: false,
+  },
+  {
+    id: "rj_j-100",
+    userId: "u-1",
+    userName: "An",
+    userEmail: "an@school.vn",
+    bookTitle: "Tắt Đèn",
+    title: "Cảm nhận 1",
+    content: "Rất hay",
+    dateKey: "2026-12-05",
+    createdAt: 1000,
+    adminRead: true,
+    adminNote: "Viết tốt",
+  },
+  {
+    id: "rj_200",
+    userId: "khkt-cccd-012345678901",
+    userName: "Nguyễn Văn An",
+    userEmail: "an@school.vn",
+    userClass: "9A1",
+    bookTitle: "Số Đỏ",
+    title: "Cảm nhận 2",
+    content: "Châm biếm sâu sắc",
+    dateKey: "2026-12-06",
+    createdAt: 2000,
+    adminRead: false,
+  },
+  {
+    id: "rj_300",
+    userId: "u-other",
+    userName: "Nguyễn Văn An",
+    userEmail: "an.khac@school.vn",
+    userClass: "9A2",
+    bookTitle: "Lão Hạc",
+    title: "Cảm nhận khác",
+    content: "Xúc động",
+    dateKey: "2026-12-07",
+    createdAt: 3000,
+    adminRead: false,
+  },
+];
+
+const deduped = deduplicateReadingJournals(rawMixedJournals);
+assert.equal(deduped.length, 3);
+assert.equal(deduped.find((x) => canonicalJournalId(x.id) === "j-100")?.adminNote, "Viết tốt");
+
+const stats = computeUnifiedJournalStats(
+  [
+    { id: "rj_j-100", bookTitle: "Tắt Đèn", readingMinutes: 0 },
+    { id: "rj_200", bookTitle: "Số Đỏ", readingMinutes: 25 },
+  ],
+  [
+    { id: "j-100", bookTitle: "Tắt Đèn", readingMinutes: 15 },
+    { id: "j-400", bookTitle: "Dế Mèn Phiêu Lưu Ký", readingMinutes: 0 },
+  ]
+);
+assert.deepEqual(stats, {
+  totalSessions: 3,
+  uniqueBooksCount: 3,
+  totalMinutesLogged: 40,
+});
+
+const grouped = groupJournalsByReader(deduped);
+assert.equal(grouped.length, 2);
+const anGroup = grouped.find((g) => g.userEmail === "an@school.vn");
+assert.ok(anGroup);
+assert.equal(anGroup.totalCount, 2);
+assert.equal(anGroup.unreadCount, 1);
+assert.equal(anGroup.repliedCount, 1);
+assert.deepEqual(anGroup.bookTitles, ["Số Đỏ", "Tắt Đèn"]);
+console.log("PASS: journal deduplication, unified KPI stats, and transitive reader grouping.");

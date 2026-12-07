@@ -6,6 +6,7 @@ import {
   LEGACY_READING_JOURNALS_CACHE_KEY,
   MAX_CACHED_READING_JOURNALS,
   PendingJournalQueueItem,
+  deduplicateReadingJournals,
   drainPendingJournalQueue,
   getScopedJournalCacheKey,
   removePendingJournalQueueItem,
@@ -203,6 +204,12 @@ const normalizeJournalDoc = (
       : data.studentClass
       ? String(data.studentClass).trim()
       : '',
+    ...(data.cccdNumber
+      ? { cccdNumber: String(data.cccdNumber).replace(/\D+/g, '').trim() }
+      : {}),
+    ...(Number(data.readingMinutes) > 0
+      ? { readingMinutes: Math.round(Number(data.readingMinutes)) }
+      : {}),
     bookTitle: String(data.bookTitle || 'Sách tự chọn').trim(),
     title: String(data.title || '').trim(),
     content: String(data.content || '').trim(),
@@ -220,36 +227,30 @@ const mergeAndSortJournals = (
   remoteList: ReadingJournalDoc[],
   localList: ReadingJournalDoc[]
 ): ReadingJournalDoc[] => {
-  const byId = new Map<string, ReadingJournalDoc>();
-  for (const item of localList) {
-    if (item && item.id) {
-      byId.set(item.id, item);
-    }
-  }
-  for (const item of remoteList) {
-    if (item && item.id) {
-      const existing = byId.get(item.id);
-      if (!existing || (item.updatedAt || 0) >= (existing.updatedAt || 0)) {
-        byId.set(item.id, item);
-      }
-    }
-  }
-  return Array.from(byId.values()).sort(
-    (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
-  );
+  return deduplicateReadingJournals([...localList, ...remoteList]);
 };
 
 export const matchesStudentIdentity = (
   journal: ReadingJournalDoc & { cccdNumber?: string },
-  params: { userId?: string; userEmail?: string; userName?: string; cccdNumber?: string }
+  params: {
+    userId?: string;
+    aliasUids?: string[];
+    userEmail?: string;
+    userName?: string;
+    cccdNumber?: string;
+  }
 ): boolean => {
-  const targetUid = String(params.userId || '').trim();
+  const targetUids = new Set(
+    [params.userId, ...(Array.isArray(params.aliasUids) ? params.aliasUids : [])]
+      .map((id) => String(id || '').trim())
+      .filter(Boolean)
+  );
   const targetEmail = String(params.userEmail || '').trim().toLowerCase();
   const targetName = String(params.userName || '').trim().toLowerCase();
   const targetCccd = String(params.cccdNumber || '').replace(/\D+/g, '').trim();
   const journalCccd = String(journal.cccdNumber || '').replace(/\D+/g, '').trim();
 
-  if (targetUid && journal.userId && journal.userId === targetUid) {
+  if (journal.userId && targetUids.has(journal.userId.trim())) {
     return true;
   }
   if (
@@ -267,7 +268,7 @@ export const matchesStudentIdentity = (
     return true;
   }
   if (
-    !targetUid &&
+    targetUids.size === 0 &&
     !targetEmail &&
     !targetCccd &&
     targetName &&
@@ -396,9 +397,9 @@ export const fetchAllReadingJournalsOnce = async (options?: {
 }): Promise<ReadingJournalDoc[]> => {
   try {
     const rawItems = await sqlApiClient.listReadingJournals({ all: true });
-    const sortedRemote = rawItems
-      .map((raw) => normalizeJournalDoc(String(raw.id || ''), raw))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+    const sortedRemote = deduplicateReadingJournals(
+      rawItems.map((raw) => normalizeJournalDoc(String(raw.id || ''), raw))
+    );
     writeLocalJournalsCache(sortedRemote);
     return sortedRemote;
   } catch (err) {
@@ -406,7 +407,7 @@ export const fetchAllReadingJournalsOnce = async (options?: {
       throw err;
     }
     console.warn('Failed to fetch reading_journals from server, using cache:', err);
-    return readLocalJournalsCache();
+    return deduplicateReadingJournals(readLocalJournalsCache());
   }
 };
 

@@ -56,9 +56,16 @@ export function minStreakMinutesForDate(
   }
   return safeMin;
 }
-export function activeSegmentMs(start: number | null, now: number, lastTick: number | null, lastInteraction: number): number {
+export function activeSegmentMs(
+  start: number | null,
+  now: number,
+  lastTick: number | null,
+  lastInteraction: number,
+  enforceIdleTimeout: boolean = true
+): number {
   if (start === null) return 0;
-  const end = Math.min(now, lastInteraction + READING_IDLE_TIMEOUT_MS, (lastTick ?? start) + 2_000);
+  const idleCap = enforceIdleTimeout ? lastInteraction + READING_IDLE_TIMEOUT_MS : now;
+  const end = Math.min(now, idleCap, (lastTick ?? start) + 2_000);
   return Math.max(0, end - start);
 }
 export function completedReadingMinutes(seconds: number): number {

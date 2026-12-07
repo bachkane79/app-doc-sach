@@ -401,6 +401,8 @@ export interface ReadingJournalDoc {
   userName: string;
   userEmail: string;
   userClass: string;
+  cccdNumber?: string;
+  readingMinutes?: number;
   dateKey: string; // YYYY-MM-DD (Vietnam timezone UTC+7)
   bookTitle: string;
   title: string;

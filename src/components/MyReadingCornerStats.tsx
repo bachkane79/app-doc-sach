@@ -254,7 +254,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
             activeStartTimeRef.current,
             Date.now(),
             lastTickAtRef.current,
-            lastInteractionAtRef.current
+            lastInteractionAtRef.current,
+            isIntegratedReaderOpenRef.current
           )
         : 0;
     return Math.min(
@@ -291,7 +292,9 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
 
   useEffect(() => {
     isIntegratedReaderOpenRef.current = isIntegratedReaderOpen;
-  }, [isIntegratedReaderOpen]);
+    lastInteractionAtRef.current = Date.now();
+    updateAfkWarning(null);
+  }, [isIntegratedReaderOpen, readerPageIndex]);
 
   // Keep selectedBookId valid when books list updates
   useEffect(() => {
@@ -376,7 +379,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
               activeStartTimeRef.current,
               now,
               lastTickAtRef.current,
-              lastInteractionAtRef.current
+              lastInteractionAtRef.current,
+              isIntegratedReaderOpenRef.current
             )
         );
       }
@@ -428,12 +432,14 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       }, 40);
     };
 
-    const interactionEvents = ["mousemove", "mousedown", "keydown", "scroll", "touchstart", "wheel", "pointerdown"];
+    const interactionEvents = ["mousemove", "pointermove", "mousedown", "click", "keydown", "touchstart", "touchmove", "wheel", "pointerdown"];
     interactionEvents.forEach((ev) => window.addEventListener(ev, markInteraction, { passive: true }));
+    document.addEventListener("scroll", markInteraction, { passive: true, capture: true });
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleWindowBlur);
     return () => {
       interactionEvents.forEach((ev) => window.removeEventListener(ev, markInteraction));
+      document.removeEventListener("scroll", markInteraction, { capture: true });
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleWindowBlur);
     };
@@ -472,7 +478,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
                     activeStartTimeRef.current,
                     now,
                     lastTickAtRef.current,
-                    lastInteractionAtRef.current
+                    lastInteractionAtRef.current,
+                    isIntegratedReaderOpenRef.current
                   )
               );
               activeStartTimeRef.current = null;
@@ -506,7 +513,10 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
             return;
           }
 
-          const isIdleAfk = now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS;
+          // AFK không tương tác chỉ áp dụng khi đang mở khung đọc sách online trong app
+          const enforceIdleAfk = isIntegratedReaderOpenRef.current;
+          const isIdleAfk =
+            enforceIdleAfk && now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS;
           const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
           if (isIdleAfk || isSuspendedGap) {
             if (activeStartTimeRef.current !== null) {
@@ -517,7 +527,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
                     activeStartTimeRef.current,
                     now,
                     lastTickAtRef.current,
-                    lastInteractionAtRef.current
+                    lastInteractionAtRef.current,
+                    enforceIdleAfk
                   )
               );
               activeStartTimeRef.current = null;
@@ -559,11 +570,13 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
           }
 
           updateAfkWarning(
-            getAfkWarningRemainingSeconds(
-              now,
-              lastInteractionAtRef.current,
-              READING_IDLE_TIMEOUT_MS
-            )
+            enforceIdleAfk
+              ? getAfkWarningRemainingSeconds(
+                  now,
+                  lastInteractionAtRef.current,
+                  READING_IDLE_TIMEOUT_MS
+                )
+              : null
           );
 
           // Qua nửa đêm theo giờ Việt Nam (UTC+7): tách sang mã phiên mới cho ngày mới
@@ -588,7 +601,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
                   startAnchor,
                   now,
                   lastTickAtRef.current,
-                  lastInteractionAtRef.current
+                  lastInteractionAtRef.current,
+                  enforceIdleAfk
                 )
             )
           );
@@ -1173,7 +1187,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
               activeStartTimeRef.current,
               now,
               lastTickAtRef.current,
-              lastInteractionAtRef.current
+              lastInteractionAtRef.current,
+              isIntegratedReaderOpenRef.current
             )
         );
       }

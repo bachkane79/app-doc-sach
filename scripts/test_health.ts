@@ -46,6 +46,7 @@ try {
     ["GET", "/api/khkt/reading-sessions", 403],
     ["GET", "/api/khkt/paper-sessions", 401],
     ["POST", "/api/khkt/reading-sessions/clean-recalculate", 403],
+    ["PUT", "/api/admin/users/any-user/password", 401],
   ] as const;
   for (const [method, path, status] of privateRoutes) {
     assert.equal((await fetch(base + path, { method })).status, status, path);

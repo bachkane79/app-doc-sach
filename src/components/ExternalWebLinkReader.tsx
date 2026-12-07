@@ -695,9 +695,15 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
       lastInteractionRef.current = Date.now();
       updateAfkWarning(null);
     };
-    window.addEventListener("pointerdown", interact);
-    window.addEventListener("keydown", interact);
-    window.addEventListener("wheel", interact);
+    document.addEventListener("scroll", interact, { passive: true, capture: true });
+    window.addEventListener("pointerdown", interact, { passive: true });
+    window.addEventListener("pointermove", interact, { passive: true });
+    window.addEventListener("mousemove", interact, { passive: true });
+    window.addEventListener("click", interact, { passive: true });
+    window.addEventListener("keydown", interact, { passive: true });
+    window.addEventListener("wheel", interact, { passive: true });
+    window.addEventListener("touchstart", interact, { passive: true });
+    window.addEventListener("touchmove", interact, { passive: true });
     const handleBeforeUnload = () => {
       clearActiveExternalWebSession(effectiveUserId);
       clearExternalStartTimestampInSessionStorage();
@@ -711,9 +717,15 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     window.addEventListener("pagehide", handleBeforeUnload);
 
     return () => {
+      document.removeEventListener("scroll", interact, { capture: true });
       window.removeEventListener("pointerdown", interact);
+      window.removeEventListener("pointermove", interact);
+      window.removeEventListener("mousemove", interact);
+      window.removeEventListener("click", interact);
       window.removeEventListener("keydown", interact);
       window.removeEventListener("wheel", interact);
+      window.removeEventListener("touchstart", interact);
+      window.removeEventListener("touchmove", interact);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       window.removeEventListener("focus", handleVisibilityOrFocus);
       window.removeEventListener("beforeunload", handleBeforeUnload);

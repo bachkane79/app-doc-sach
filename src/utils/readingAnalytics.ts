@@ -15,6 +15,7 @@ import {
   minStreakMinutesForDate,
 } from './activeReadingTime';
 import { isStreakUnbrokenAsOf } from './sessionStreak';
+import { canonicalJournalId } from './journalSync';
 import {
   safeGetItem,
   safeSetItem,
@@ -4472,9 +4473,13 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
             Array.isArray
           ).filter((j) => j && !isSampleMockEntry(j));
           if (parsedJournals.length > 0) {
-            const existingIds = new Set(u.journalEntries.map((j) => j.id));
+            const existingCanonicalIds = new Set(
+              u.journalEntries.map((j) => canonicalJournalId(j.id))
+            );
             parsedJournals.forEach((pj) => {
-              if (pj && pj.id && !existingIds.has(pj.id)) {
+              const canon = canonicalJournalId(pj?.id);
+              if (pj && pj.id && canon && !existingCanonicalIds.has(canon)) {
+                existingCanonicalIds.add(canon);
                 u.journalEntries.push(pj);
               }
             });
@@ -4724,8 +4729,12 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
           false
         );
         if (!u) return;
-        const existingIds = new Set(u.journalEntries.map((j) => j.id));
-        if (!existingIds.has(jId)) {
+        const existingCanonicalIds = new Set(
+          u.journalEntries.map((j) => canonicalJournalId(j.id))
+        );
+        const canonId = canonicalJournalId(jId);
+        if (canonId && !existingCanonicalIds.has(canonId)) {
+          existingCanonicalIds.add(canonId);
           u.journalEntries.push({
             id: jId,
             bookId: toSafeStr(d.bookId),

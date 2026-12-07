@@ -756,29 +756,39 @@ export const Reader: React.FC<ReaderProps> = React.memo(
 
 
       document.addEventListener("visibilitychange", handleVisibilityChange);
+      document.addEventListener("scroll", handleUserInteraction, { passive: true, capture: true });
       window.addEventListener("blur", handleWindowBlur);
       window.addEventListener("mousemove", handleUserInteraction, { passive: true });
+      window.addEventListener("pointermove", handleUserInteraction, { passive: true });
       window.addEventListener("mousedown", handleUserInteraction, { passive: true });
+      window.addEventListener("click", handleUserInteraction, { passive: true });
       window.addEventListener("keydown", handleUserInteraction, { passive: true });
       window.addEventListener("wheel", handleUserInteraction, { passive: true });
-      window.addEventListener("scroll", handleUserInteraction, { passive: true });
       window.addEventListener("touchstart", handleUserInteraction, { passive: true });
       window.addEventListener("touchmove", handleUserInteraction, { passive: true });
       window.addEventListener("pointerdown", handleUserInteraction, { passive: true });
 
       return () => {
         document.removeEventListener("visibilitychange", handleVisibilityChange);
+        document.removeEventListener("scroll", handleUserInteraction, { capture: true });
         window.removeEventListener("blur", handleWindowBlur);
         window.removeEventListener("mousemove", handleUserInteraction);
+        window.removeEventListener("pointermove", handleUserInteraction);
         window.removeEventListener("mousedown", handleUserInteraction);
+        window.removeEventListener("click", handleUserInteraction);
         window.removeEventListener("keydown", handleUserInteraction);
         window.removeEventListener("wheel", handleUserInteraction);
-        window.removeEventListener("scroll", handleUserInteraction);
         window.removeEventListener("touchstart", handleUserInteraction);
         window.removeEventListener("touchmove", handleUserInteraction);
         window.removeEventListener("pointerdown", handleUserInteraction);
       };
     }, [MAX_READER_SESSION_SECONDS, syncCompletedMinutesToFirestore]);
+
+    // Lật trang (nút, mục lục, PDF) cũng được tính là tương tác để reset bộ đếm AFK
+    useEffect(() => {
+      lastInteractionAtRef.current = Date.now();
+      updateAfkWarning(null);
+    }, [currentPage]);
 
     // Quản lý bộ đếm thời gian bằng mốc timestamp thực tế: elapsed = accumulatedTime + (Date.now() - startTime)
     // Tự động tạm dừng khi AFK quá 5 phút, giới hạn tối đa 90 phút/phiên, và cứ mỗi 60 giây gửi lệnh increment(1) lên Firestore.

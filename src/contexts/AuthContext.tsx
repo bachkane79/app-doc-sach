@@ -206,9 +206,16 @@ export const AuthProvider: React.FC<{children:React.ReactNode}> = ({children}) =
   },[user,token]);
   const changePassword = useCallback(async(currentPassword:string,newPassword:string)=>{
     setIsAuthProcessing("email");
-    try{const data=await authRequest("/api/auth/change-password",{currentPassword,newPassword});if(data.token&&user){persist(user,data.token);setToken(data.token);}return {success:true,message:"Đã đổi mật khẩu."};}
+    try{
+      const data=await authRequest("/api/auth/change-password",{currentPassword,newPassword});
+      const nextToken = data.token || token;
+      if(data.user){const profile=normalizeProfile(data.user);persist(profile,nextToken);setUser(profile);}
+      else if(data.token&&user){persist(user,data.token);}
+      if(data.token)setToken(data.token);
+      return {success:true,message:"Đã đổi mật khẩu thành công."};
+    }
     catch(error:any){return {success:false,error:error.message};}finally{setIsAuthProcessing(null);}
-  },[user]);
+  },[user,token]);
   const changeRequiredPassword = useCallback(async(newPassword:string)=>{
     setIsAuthProcessing("email");
     try{

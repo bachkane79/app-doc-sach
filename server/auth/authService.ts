@@ -52,6 +52,7 @@ export const DEFAULT_ADMIN_EMAIL = "doanthanhsang26@gmail.com";
 export const OWNER_ADMIN_EMAIL = "doanthanhsang26@gmail.com";
 export const SECONDARY_ADMIN_EMAIL = "admin2@readplus.vn";
 export const DEFAULT_READER_EMAIL = "reader@readplus.vn";
+export const SHARED_DEFAULT_PASSWORD = "readplus2026";
 
 export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
   const actualSalt = salt || crypto.randomBytes(16).toString("hex");
@@ -62,7 +63,7 @@ export function hashPassword(password: string, salt?: string): { hash: string; s
   };
 }
 
-function verifyPassword(password: string, storedHash: string, storedSalt: string): boolean {
+export function verifyPassword(password: string, storedHash: string, storedSalt: string): boolean {
   try {
     const { hash } = hashPassword(password, storedSalt);
     const hashBuf = Buffer.from(hash, "hex");
@@ -72,6 +73,23 @@ function verifyPassword(password: string, storedHash: string, storedSalt: string
   } catch {
     return false;
   }
+}
+
+const defaultPwdCheckCache = new Map<string, boolean>();
+
+export function isUsingDefaultPassword(
+  user: Pick<StoredUser, "passwordHash" | "passwordSalt">
+): boolean {
+  if (!user.passwordHash || !user.passwordSalt) return false;
+  const cacheKey = `${user.passwordSalt}:${user.passwordHash}`;
+  const cached = defaultPwdCheckCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const matched = verifyPassword(SHARED_DEFAULT_PASSWORD, user.passwordHash, user.passwordSalt);
+  if (defaultPwdCheckCache.size > 2000) {
+    defaultPwdCheckCache.clear();
+  }
+  defaultPwdCheckCache.set(cacheKey, matched);
+  return matched;
 }
 
 export function createSessionToken(user: StoredUser): string {

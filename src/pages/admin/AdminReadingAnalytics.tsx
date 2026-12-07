@@ -30,6 +30,7 @@ import {
   loadPersistedReadersState,
 } from '../../utils/readingAnalytics';
 import {
+  fetchAllReadingJournalsOnce,
   getCachedReadingJournals,
   getMoodConfig,
   markReadingJournalReadByAdmin,
@@ -231,9 +232,18 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
   const [showForensicRecoveryModal, setShowForensicRecoveryModal] = useState<boolean>(false);
   const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // Chỉ dùng bộ nhớ đệm nhật ký cục bộ khi mở trang để đảm bảo 0 lượt đọc Firestore tự động khi mount
+  // Nạp bộ nhớ đệm trước rồi đồng bộ toàn bộ nhật ký thực tế từ máy chủ
   useEffect(() => {
+    let active = true;
     setAllReadingJournals(getCachedReadingJournals());
+    fetchAllReadingJournalsOnce()
+      .then((items) => {
+        if (active) setAllReadingJournals(items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   const selectedStudentJournals = useMemo(() => {
@@ -241,8 +251,10 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     return allReadingJournals.filter((j) =>
       matchesStudentIdentity(j, {
         userId: selectedProfile.uid,
+        aliasUids: selectedProfile.aliasUids,
         userEmail: selectedProfile.email,
         userName: selectedProfile.name,
+        cccdNumber: selectedProfile.cccdNumber,
       })
     );
   }, [allReadingJournals, selectedProfile]);
@@ -348,6 +360,9 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
         return updated || prev;
       });
       setAllReadingJournals(getCachedReadingJournals());
+      void fetchAllReadingJournalsOnce()
+        .then((items) => setAllReadingJournals(items))
+        .catch(() => {});
       setHasLoadedFromCloud(true);
       setLastUpdatedLabel(new Date().toLocaleTimeString('vi-VN'));
 
@@ -2191,9 +2206,14 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    markReadingJournalReadByAdmin(journal.id)
-                                  }
+                                  onClick={async () => {
+                                    const updated = await markReadingJournalReadByAdmin(journal.id);
+                                    if (updated) {
+                                      setAllReadingJournals((prev) =>
+                                        prev.map((j) => (j.id === updated.id ? updated : j))
+                                      );
+                                    }
+                                  }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 text-[11px] font-bold cursor-pointer"
                                 >
                                   Đánh dấu Đã đọc
@@ -2236,10 +2256,15 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
                                   onClick={async () => {
                                     setSavingJournalNoteId(journal.id);
                                     try {
-                                      await markReadingJournalReadByAdmin(
+                                      const updated = await markReadingJournalReadByAdmin(
                                         journal.id,
                                         draftNote
                                       );
+                                      if (updated) {
+                                        setAllReadingJournals((prev) =>
+                                          prev.map((j) => (j.id === updated.id ? updated : j))
+                                        );
+                                      }
                                     } finally {
                                       setSavingJournalNoteId(null);
                                     }

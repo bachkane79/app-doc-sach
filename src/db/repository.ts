@@ -4,6 +4,7 @@ import {
   minStreakMinutesForDate,
 } from "../utils/activeReadingTime.ts";
 import { isStreakUnbrokenAsOf, sessionStreakFloor } from "../utils/sessionStreak.ts";
+import { canonicalJournalId, isLegacySampleJournalId } from "../utils/journalSync.ts";
 import { resolveProfileStreak, sessionCreditDelta } from "./statsMerge.ts";
 import { eq, or, desc, sql, inArray } from "drizzle-orm";
 import { db } from "./index.ts";
@@ -910,6 +911,139 @@ export async function deletePaperSession(id: string): Promise<void> {
   }
 }
 
+function parseLegacyJournalDateIso(rawDate: unknown, fallbackDate: Date): string {
+  const vnFormat = (d: Date) =>
+    new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).format(d);
+  if (typeof rawDate === "string" && rawDate.trim()) {
+    const trimmed = rawDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const dmy = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (dmy) {
+      return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return vnFormat(new Date(parsed));
+    }
+  } else if (typeof rawDate === "number" && Number.isFinite(rawDate) && rawDate > 0) {
+    return vnFormat(new Date(rawDate));
+  }
+  return vnFormat(fallbackDate);
+}
+
+function parseLegacyCreatedAtIso(rawEntry: Record<string, unknown>, dateKey: string, fallbackDate: Date): string {
+  const idMatch = String(rawEntry.id || "").match(/(?:^|-)(\d{12,14})(?:$|[-_])/);
+  if (idMatch) {
+    const ts = Number(idMatch[1]);
+    if (Number.isFinite(ts) && ts > 1_500_000_000_000) {
+      return new Date(ts).toISOString();
+    }
+  }
+  if (typeof rawEntry.readingDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawEntry.readingDate)) {
+    return `${rawEntry.readingDate}T12:00:00.000Z`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return `${dateKey}T12:00:00.000Z`;
+  }
+  return fallbackDate.toISOString();
+}
+
+function extractLegacyProfileJournals(
+  userRows: Array<typeof users.$inferSelect>
+): Record<string, unknown>[] {
+  const extracted: Record<string, unknown>[] = [];
+  for (const u of userRows) {
+    if (!u || u.mergedIntoUid) continue;
+    const rawPayload =
+      u.rawPayload && typeof u.rawPayload === "object"
+        ? (u.rawPayload as Record<string, unknown>)
+        : null;
+    if (!rawPayload || typeof rawPayload.journalEntriesJson !== "string") continue;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawPayload.journalEntriesJson);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed)) continue;
+
+    for (const rawItem of parsed) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const entry = rawItem as Record<string, unknown>;
+      const rawEntryId = cleanStr(entry.id, 160);
+      if (!rawEntryId || isLegacySampleJournalId(rawEntryId)) continue;
+
+      const normalizedId = rawEntryId.startsWith("rj_") ? rawEntryId : `rj_${rawEntryId}`;
+      const dateKey = parseLegacyJournalDateIso(
+        entry.readingDate || entry.createdAt,
+        u.updatedAt || u.createdAt || new Date()
+      );
+      const createdAtIso = parseLegacyCreatedAtIso(
+        entry,
+        dateKey,
+        u.createdAt || new Date()
+      );
+
+      const composedParts = [
+        cleanStr(entry.q1Summary, 4000)
+          ? `Tóm tắt: ${cleanStr(entry.q1Summary, 4000)}`
+          : cleanStr(entry.contentRead ?? entry.sectionRead, 4000)
+          ? `Phần đã đọc: ${cleanStr(entry.contentRead ?? entry.sectionRead, 4000)}`
+          : "",
+        cleanStr(entry.q2Detail, 4000)
+          ? `Chi tiết trang cuối: ${cleanStr(entry.q2Detail, 4000)}`
+          : "",
+        cleanStr(entry.q3Reflection ?? entry.lessonLearned ?? entry.note, 6000)
+          ? `Bài học rút ra: ${cleanStr(entry.q3Reflection ?? entry.lessonLearned ?? entry.note, 6000)}`
+          : "",
+        cleanStr(entry.continueDesire ?? entry.nextPlan, 1000)
+          ? `Dự định tiếp theo: ${cleanStr(entry.continueDesire ?? entry.nextPlan, 1000)}`
+          : "",
+      ].filter(Boolean);
+
+      const content =
+        composedParts.join("\n") ||
+        cleanStr(entry.note, 10000) ||
+        cleanStr(entry.quote, 4000) ||
+        "Hoàn thành phiên đọc sách";
+      const bookTitle = cleanStr(entry.bookTitle, 300) || "Sách tự chọn";
+      const title =
+        cleanStr(entry.sectionRead ?? entry.contentRead, 300) ||
+        `Nhật ký đọc: ${bookTitle}`;
+      const favoriteQuote = cleanStr(
+        entry.impressiveDetail ?? entry.q2Detail ?? entry.quote,
+        2000
+      );
+      const readingMinutes = Math.max(0, Math.round(Number(entry.readingMinutes) || 0));
+
+      extracted.push({
+        id: normalizedId,
+        userId: u.uid,
+        uid: u.uid,
+        userName: u.name || "",
+        userEmail: u.email || "",
+        userClass: u.className || "",
+        cccdNumber: u.cccdNumber || "",
+        dateKey,
+        bookTitle,
+        title,
+        content,
+        mood: "inspired",
+        favoriteQuote,
+        ...(readingMinutes > 0 ? { readingMinutes } : {}),
+        adminRead: false,
+        adminNote: "",
+        reassignedByAdmin: false,
+        source: "profile_journal_legacy",
+        createdAt: createdAtIso,
+        updatedAt: createdAtIso,
+      });
+    }
+  }
+  return extracted;
+}
+
 export async function listReadingJournals(filters: {
   userId?: string;
   userIds?: string[];
@@ -920,11 +1054,28 @@ export async function listReadingJournals(filters: {
 }): Promise<Record<string, unknown>[]> {
   try {
     if (filters.all) {
-      const rows = await db
-        .select()
-        .from(readingJournals)
-        .orderBy(desc(readingJournals.createdAt));
-      return rows.map(serializeJournalRow);
+      const [rows, userRows] = await Promise.all([
+        db.select().from(readingJournals).orderBy(desc(readingJournals.createdAt)),
+        db.select().from(users),
+      ]);
+      const primary = rows
+        .filter((row) => !isLegacySampleJournalId(row.id))
+        .map(serializeJournalRow);
+      const seenCanonical = new Set<string>(
+        primary.map((item) => canonicalJournalId(item.id)).filter(Boolean)
+      );
+      const combined = [...primary];
+      for (const legacyItem of extractLegacyProfileJournals(userRows)) {
+        const canon = canonicalJournalId(legacyItem.id);
+        if (!canon || seenCanonical.has(canon)) continue;
+        seenCanonical.add(canon);
+        combined.push(legacyItem);
+      }
+      return combined.sort(
+        (a, b) =>
+          (Date.parse(String(b.createdAt || "")) || 0) -
+          (Date.parse(String(a.createdAt || "")) || 0)
+      );
     }
     const conditions = [];
     const allUserIds = Array.from(
@@ -960,7 +1111,16 @@ export async function listReadingJournals(filters: {
       .from(readingJournals)
       .where(conditions.length === 1 ? conditions[0] : or(...conditions))
       .orderBy(desc(readingJournals.createdAt));
-    return rows.map(serializeJournalRow);
+    const seenCanonical = new Set<string>();
+    const deduped: Record<string, unknown>[] = [];
+    for (const row of rows) {
+      if (isLegacySampleJournalId(row.id)) continue;
+      const canon = canonicalJournalId(row.id);
+      if (!canon || seenCanonical.has(canon)) continue;
+      seenCanonical.add(canon);
+      deduped.push(serializeJournalRow(row));
+    }
+    return deduped;
   } catch (error) {
     throw new Error("Không thể tải nhật ký đọc sách.", { cause: error });
   }
@@ -1063,7 +1223,24 @@ export async function patchReadingJournal(
       .where(eq(readingJournals.id, id))
       .limit(1);
     const existing = existingRows[0];
-    if (!existing) return null;
+    if (!existing) {
+      const userRows = await db.select().from(users);
+      const targetCanon = canonicalJournalId(id);
+      const legacyMatch = extractLegacyProfileJournals(userRows).find(
+        (item) =>
+          String(item.id || "") === id ||
+          (targetCanon && canonicalJournalId(item.id) === targetCanon)
+      );
+      if (!legacyMatch) return null;
+      return await upsertReadingJournal(
+        {
+          ...legacyMatch,
+          id: cleanStr(id, 160) || String(legacyMatch.id),
+          ...updates,
+        },
+        false
+      );
+    }
 
     const now = new Date();
     const nextRaw = {

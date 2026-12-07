@@ -13,6 +13,8 @@ import {
   Search,
   Sparkles,
   User,
+  Users,
+  Layers,
   X,
   Send,
 } from 'lucide-react';
@@ -24,6 +26,7 @@ import {
   getMoodConfig,
   markReadingJournalReadByAdmin,
 } from '../../services/readingJournalService';
+import { groupJournalsByReader } from '../../utils/journalSync';
 
 export const AdminReadingJournals: React.FC = () => {
   const [journals, setJournals] = useState<ReadingJournalDoc[]>(() =>
@@ -33,6 +36,12 @@ export const AdminReadingJournals: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unread' | 'read'>('all');
+  const [viewMode, setViewMode] = useState<'by_reader' | 'by_entry'>('by_reader');
+  const [selectedReaderKey, setSelectedReaderKey] = useState<string | null>(null);
+  const [readerBookFilter, setReaderBookFilter] = useState<string>('');
+  const [inlineNoteDrafts, setInlineNoteDrafts] = useState<Record<string, string>>({});
+  const [savingInlineId, setSavingInlineId] = useState<string | null>(null);
+  const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
   const [selectedJournal, setSelectedJournal] = useState<ReadingJournalDoc | null>(
     null
   );
@@ -122,6 +131,115 @@ export const AdminReadingJournals: React.FC = () => {
     [journals]
   );
   const readCount = totalCount - unreadCount;
+
+  const allReaderGroups = useMemo(() => groupJournalsByReader(journals), [journals]);
+  const readerGroups = useMemo(
+    () => groupJournalsByReader(filteredJournals),
+    [filteredJournals]
+  );
+  const selectedReaderGroup = useMemo(
+    () =>
+      selectedReaderKey
+        ? allReaderGroups.find((g) => g.readerKey === selectedReaderKey) || null
+        : null,
+    [allReaderGroups, selectedReaderKey]
+  );
+  const visibleReaderJournals = useMemo(() => {
+    if (!selectedReaderGroup) return [];
+    if (!readerBookFilter) return selectedReaderGroup.journals;
+    const targetBook = readerBookFilter.trim().toLowerCase();
+    return selectedReaderGroup.journals.filter(
+      (j) => (j.bookTitle || '').trim().toLowerCase() === targetBook
+    );
+  }, [selectedReaderGroup, readerBookFilter]);
+
+  const handleOpenReaderGroup = (readerKey: string) => {
+    setSelectedReaderKey(readerKey);
+    setReaderBookFilter('');
+    setActionError(null);
+  };
+
+  const handleInlineMarkRead = async (journal: ReadingJournalDoc) => {
+    setSavingInlineId(journal.id);
+    setActionError(null);
+    try {
+      const updated = await markReadingJournalReadByAdmin(journal.id, undefined, {
+        throwOnError: true,
+      });
+      const nextDoc = updated || { ...journal, adminRead: true };
+      setJournals((prev) => prev.map((j) => (j.id === nextDoc.id ? nextDoc : j)));
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể đánh dấu đã đọc trên máy chủ.';
+      setActionError(msg);
+    } finally {
+      setSavingInlineId(null);
+    }
+  };
+
+  const handleInlineSaveNote = async (journal: ReadingJournalDoc) => {
+    const draft =
+      inlineNoteDrafts[journal.id] !== undefined
+        ? inlineNoteDrafts[journal.id]
+        : journal.adminNote || '';
+    setSavingInlineId(journal.id);
+    setActionError(null);
+    try {
+      const updated = await markReadingJournalReadByAdmin(journal.id, draft, {
+        throwOnError: true,
+      });
+      const nextDoc: ReadingJournalDoc = updated || {
+        ...journal,
+        adminRead: true,
+        adminNote: draft.trim(),
+        updatedAt: Date.now(),
+      };
+      setJournals((prev) => prev.map((j) => (j.id === nextDoc.id ? nextDoc : j)));
+      setFeedbackToast(`Đã lưu nhận xét cho bài "${journal.bookTitle}" của ${journal.userName}!`);
+      setTimeout(() => setFeedbackToast(null), 3500);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'lỗi kết nối hoặc phiên đăng nhập hết hạn.';
+      setFeedbackToast(null);
+      setActionError(`Không thể lưu nhận xét lên máy chủ: ${msg}`);
+    } finally {
+      setSavingInlineId(null);
+    }
+  };
+
+  const handleMarkAllReaderJournalsRead = async () => {
+    if (!selectedReaderGroup) return;
+    const unreadItems = selectedReaderGroup.journals.filter((j) => !j.adminRead);
+    if (unreadItems.length === 0) return;
+    setIsMarkingAllRead(true);
+    setActionError(null);
+    try {
+      const updatedById = new Map<string, ReadingJournalDoc>();
+      for (const item of unreadItems) {
+        const updated = await markReadingJournalReadByAdmin(item.id, undefined, {
+          throwOnError: true,
+        });
+        updatedById.set(item.id, updated || { ...item, adminRead: true });
+      }
+      setJournals((prev) => prev.map((j) => updatedById.get(j.id) || j));
+      setFeedbackToast(
+        `Đã đánh dấu đã đọc toàn bộ ${unreadItems.length} bài của ${selectedReaderGroup.userName}.`
+      );
+      setTimeout(() => setFeedbackToast(null), 3500);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể cập nhật trạng thái tất cả bài viết.';
+      setActionError(msg);
+    } finally {
+      setIsMarkingAllRead(false);
+    }
+  };
 
   const handleOpenJournalModal = async (journal: ReadingJournalDoc) => {
     setSelectedJournal(journal);
@@ -277,7 +395,7 @@ export const AdminReadingJournals: React.FC = () => {
               {totalCount}
             </p>
             <p className="text-xs text-stone-500 mt-1">
-              Bài viết từ tất cả học sinh
+              Bài viết từ {allReaderGroups.length} độc giả
             </p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-stone-100 text-stone-700 flex items-center justify-center">
@@ -397,25 +515,54 @@ export const AdminReadingJournals: React.FC = () => {
           </div>
         </div>
 
-        {(searchQuery || dateFilter || statusFilter !== 'all') && (
-          <div className="flex items-center justify-between pt-2 border-t border-stone-100 text-xs text-stone-500">
-            <span className="flex items-center gap-1.5">
-              <Filter className="w-3.5 h-3.5 text-emerald-600" />
-              Đang hiển thị <strong>{filteredJournals.length}</strong> nhật ký phù hợp
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-100">
+          <div className="inline-flex items-center gap-1.5 bg-stone-100 p-1 rounded-xl">
             <button
               type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setDateFilter('');
-                setStatusFilter('all');
-              }}
-              className="text-emerald-700 hover:underline font-semibold"
+              onClick={() => setViewMode('by_reader')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'by_reader'
+                  ? 'bg-[#1B4332] text-white shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
             >
-              Xóa bộ lọc
+              <Users className="w-3.5 h-3.5" />
+              Gộp theo độc giả ({readerGroups.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('by_entry')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'by_entry'
+                  ? 'bg-[#1B4332] text-white shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Từng bài viết ({filteredJournals.length})
             </button>
           </div>
-        )}
+
+          {(searchQuery || dateFilter || statusFilter !== 'all') && (
+            <div className="flex items-center gap-3 text-xs text-stone-500">
+              <span className="flex items-center gap-1.5">
+                <Filter className="w-3.5 h-3.5 text-emerald-600" />
+                Đang hiển thị <strong>{filteredJournals.length}</strong> nhật ký ({readerGroups.length} độc giả)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setDateFilter('');
+                  setStatusFilter('all');
+                }}
+                className="text-emerald-700 hover:underline font-semibold"
+              >
+                Xóa bộ lọc
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Journals List Table */}
@@ -431,6 +578,126 @@ export const AdminReadingJournals: React.FC = () => {
             <p className="text-sm text-stone-500 mt-1 max-w-md mx-auto">
               Khi học sinh gửi nhật ký đọc sách ở mục &ldquo;Nhật ký & Suy ngẫm&rdquo;, bài viết sẽ hiển thị tức thì tại đây.
             </p>
+          </div>
+        ) : viewMode === 'by_reader' ? (
+          <div className="overflow-x-auto w-full">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-stone-200 bg-stone-50/80 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                  <th className="py-3.5 px-4">Độc giả / Học sinh</th>
+                  <th className="py-3.5 px-3">Số nhật ký</th>
+                  <th className="py-3.5 px-3">Các tác phẩm đã ghi</th>
+                  <th className="py-3.5 px-3">Gần nhất</th>
+                  <th className="py-3.5 px-3">Trạng thái duyệt</th>
+                  <th className="py-3.5 px-4 text-right whitespace-nowrap">
+                    Thao tác
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100 text-sm">
+                {readerGroups.map((group) => (
+                  <tr
+                    key={group.readerKey}
+                    onClick={() => handleOpenReaderGroup(group.readerKey)}
+                    className={`cursor-pointer transition-colors hover:bg-emerald-50/40 ${
+                      group.unreadCount > 0 ? 'bg-amber-50/20' : ''
+                    }`}
+                  >
+                    <td className="py-3.5 px-4 align-top">
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                          {(group.userName || 'Đ')[0].toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold text-stone-900 truncate">
+                            {group.userName}
+                          </p>
+                          <p className="text-xs text-stone-500 truncate">
+                            {[
+                              group.userClass ? `Lớp: ${group.userClass}` : '',
+                              group.userEmail,
+                            ]
+                              .filter(Boolean)
+                              .join(' • ') || 'Học sinh READ+'}
+                          </p>
+                        </div>
+                      </div>
+                    </td>
+
+                    <td className="py-3.5 px-3 align-top whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-extrabold">
+                        {group.totalCount} bài
+                      </span>
+                      <p className="text-[11px] text-stone-500 mt-1">
+                        {group.bookTitles.length} tác phẩm
+                      </p>
+                    </td>
+
+                    <td className="py-3.5 px-3 align-top max-w-md">
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.bookTitles.slice(0, 3).map((title) => (
+                          <span
+                            key={title}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 text-stone-800 border border-stone-200 text-xs font-medium max-w-[200px] truncate"
+                            title={title}
+                          >
+                            <BookOpen className="w-3 h-3 text-emerald-700 shrink-0" />
+                            <span className="truncate">{title}</span>
+                          </span>
+                        ))}
+                        {group.bookTitles.length > 3 && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                            +{group.bookTitles.length - 3} tác phẩm khác
+                          </span>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="py-3.5 px-3 align-top whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-700 bg-stone-100 px-2.5 py-1 rounded-md">
+                        <Calendar className="w-3.5 h-3.5 text-stone-500" />
+                        {group.latestDateKey || '—'}
+                      </div>
+                    </td>
+
+                    <td className="py-3.5 px-3 align-top whitespace-nowrap">
+                      <div className="flex flex-col items-start gap-1">
+                        {group.unreadCount > 0 ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold">
+                            <Clock className="w-3.5 h-3.5" />
+                            Chưa đọc: {group.unreadCount}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Đã đọc hết
+                          </span>
+                        )}
+                        {group.repliedCount > 0 && (
+                          <span className="text-[11px] font-semibold text-emerald-700">
+                            Đã phản hồi: {group.repliedCount}/{group.totalCount}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenReaderGroup(group.readerKey);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Xem tất cả ({group.totalCount})
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : (
           <div className="overflow-x-auto w-full">
@@ -682,24 +949,243 @@ export const AdminReadingJournals: React.FC = () => {
                   placeholder="Nhập lời khen, nhận xét hoặc gợi ý đọc sách tiếp theo cho học sinh..."
                   className="w-full p-3.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                 />
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedJournal(null)}
-                    className="px-4 py-2 rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-100 text-xs font-bold transition-colors"
+                    onClick={() => {
+                      const matchGroup = allReaderGroups.find((g) =>
+                        g.journals.some((j) => j.id === selectedJournal.id)
+                      );
+                      setSelectedJournal(null);
+                      if (matchGroup) {
+                        handleOpenReaderGroup(matchGroup.readerKey);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition-colors cursor-pointer"
                   >
-                    Đóng
+                    Xem tất cả bài của độc giả này
                   </button>
-                  <button
-                    type="submit"
-                    disabled={isSavingNote}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    {isSavingNote ? 'Đang lưu...' : 'Lưu nhận xét'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedJournal(null)}
+                      className="px-4 py-2 rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-100 text-xs font-bold transition-colors"
+                    >
+                      Đóng
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingNote}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {isSavingNote ? 'Đang lưu...' : 'Lưu nhận xét'}
+                    </button>
+                  </div>
                 </div>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reader Grouped Full Journals Modal */}
+      {selectedReaderGroup && (
+        <div
+          className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setSelectedReaderKey(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-stone-200 shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-3 bg-stone-50">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#1B4332] text-white font-bold flex items-center justify-center shrink-0">
+                  {(selectedReaderGroup.userName || 'Đ')[0].toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base font-bold text-stone-900 truncate">
+                      {selectedReaderGroup.userName}
+                    </h3>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                      {selectedReaderGroup.totalCount} nhật ký • {selectedReaderGroup.bookTitles.length} tác phẩm
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 truncate mt-0.5">
+                    {[
+                      selectedReaderGroup.userClass ? `Lớp: ${selectedReaderGroup.userClass}` : '',
+                      selectedReaderGroup.userEmail,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ') || 'Học sinh READ+'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedReaderGroup.unreadCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={isMarkingAllRead}
+                    onClick={handleMarkAllReaderJournalsRead}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {isMarkingAllRead
+                      ? 'Đang đánh dấu...'
+                      : `Đã đọc tất cả (${selectedReaderGroup.unreadCount})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedReaderKey(null)}
+                  className="p-2 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-200/60 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Book Filter Chips */}
+            {selectedReaderGroup.bookTitles.length > 1 && (
+              <div className="px-6 py-3 bg-stone-50/60 border-b border-stone-200/70 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setReaderBookFilter('')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    !readerBookFilter
+                      ? 'bg-[#1B4332] text-white'
+                      : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
+                  }`}
+                >
+                  Tất cả tác phẩm ({selectedReaderGroup.totalCount})
+                </button>
+                {selectedReaderGroup.bookTitles.map((title) => {
+                  const countForBook = selectedReaderGroup.journals.filter(
+                    (j) => (j.bookTitle || '').trim().toLowerCase() === title.trim().toLowerCase()
+                  ).length;
+                  const active = readerBookFilter.trim().toLowerCase() === title.trim().toLowerCase();
+                  return (
+                    <button
+                      key={title}
+                      type="button"
+                      onClick={() => setReaderBookFilter(title)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-white border border-stone-200 text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      {title} ({countForBook})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Full Entries List */}
+            <div className="p-6 overflow-y-auto space-y-4">
+              {visibleReaderJournals.map((entry) => {
+                const moodCfg = getMoodConfig(entry.mood);
+                const draftNote =
+                  inlineNoteDrafts[entry.id] !== undefined
+                    ? inlineNoteDrafts[entry.id]
+                    : entry.adminNote || '';
+                const isSavingThis = savingInlineId === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`p-4 rounded-2xl border space-y-3 ${
+                      entry.adminRead
+                        ? 'bg-stone-50/70 border-stone-200/80'
+                        : 'bg-amber-50/30 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1B4332] text-white text-[11px] font-bold">
+                            <Calendar className="w-3 h-3" />
+                            {entry.dateKey}
+                          </span>
+                          <span className="text-xs font-bold text-emerald-700">
+                            Tác phẩm: {entry.bookTitle}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${moodCfg.badgeClass}`}
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            {moodCfg.shortLabel}
+                          </span>
+                        </div>
+                        <h4 className="font-bold text-sm text-stone-900 mt-1.5">
+                          {entry.title || 'Nhật ký đọc sách'}
+                        </h4>
+                      </div>
+
+                      {entry.adminRead ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold shrink-0">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Đã đọc
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isSavingThis}
+                          onClick={() => handleInlineMarkRead(entry)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-800 border border-amber-300 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Đánh dấu Đã đọc
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-white border border-stone-200/80 text-stone-800 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap">
+                      {entry.content}
+                    </div>
+
+                    {entry.favoriteQuote && (
+                      <blockquote className="p-3 rounded-xl bg-amber-50/70 border-l-4 border-amber-500 text-xs text-stone-800 italic flex items-start gap-2">
+                        <Quote className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <span>&ldquo;{entry.favoriteQuote}&rdquo;</span>
+                      </blockquote>
+                    )}
+
+                    <div className="pt-2 border-t border-stone-200/70 space-y-2">
+                      <label className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Nhận xét / Phản hồi cho bài này:</span>
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={draftNote}
+                          onChange={(e) =>
+                            setInlineNoteDrafts((prev) => ({
+                              ...prev,
+                              [entry.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Nhập lời khen, nhận xét gửi tới học sinh..."
+                          className="flex-1 px-3 py-2 rounded-xl bg-white border border-stone-300 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSavingThis}
+                          onClick={() => handleInlineSaveNote(entry)}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{isSavingThis ? 'Đang lưu...' : 'Lưu nhận xét'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

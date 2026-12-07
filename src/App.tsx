@@ -5925,9 +5925,65 @@ function AppContent() {
         createdAt: formattedCreatedAt,
         evidenceImageUrl: session.pageSnapshotDataUrl || session.snapshotDataUrl,
       };
-      setJournalEntries((prev) => [newEntry, ...prev]);
+      const cleanInputEmail = (user?.email || myRegistration?.email || "").toLowerCase().trim();
+      const cleanInputCccd = String(myRegistration?.cccdNumber || myKhktCccd || "")
+        .replace(/\D+/g, "")
+        .trim();
+      const resolvedName =
+        myRegistration?.studentName || user?.name || user?.displayName || "Độc giả READ+";
+      const resolvedClass = myRegistration?.className || "";
+      const activeUid =
+        canonicalAccountId ||
+        (user?.role !== "guest" ? user?.uid : "") ||
+        myRegistration?.id ||
+        "";
+
+      if (activeUid && !isPlaceholderOrGuestUid(activeUid)) {
+        unmarkJournalDeleted(activeUid, newEntry.id);
+      }
+      setJournalEntries((prev) => {
+        const next = [newEntry, ...prev.filter((item) => item.id !== newEntry.id)];
+        if (activeUid && !isPlaceholderOrGuestUid(activeUid)) {
+          safeSetLocalStorage(`${STORAGE_KEY_JOURNAL}_${activeUid}`, JSON.stringify(next));
+        }
+        return next;
+      });
+      if (activeUid && !isPlaceholderOrGuestUid(activeUid)) {
+        void saveStudentReadingJournal({
+          id: `rj_${newEntry.id}`,
+          userId: activeUid,
+          userName: resolvedName,
+          userEmail: cleanInputEmail,
+          userClass: resolvedClass,
+          cccdNumber: cleanInputCccd,
+          bookTitle: session.bookTitle || "Sách giấy",
+          title: newEntry.sectionRead || `Đọc sách giấy: ${session.bookTitle || "Sách giấy"}`,
+          content:
+            newEntry.note ||
+            newEntry.lessonLearned ||
+            `Hoàn thành phiên đọc sách giấy (${minutesToRecord} phút)`,
+          favoriteQuote: newEntry.impressiveDetail || newEntry.quote || "",
+          mood: "inspired",
+          dateKey: readingDate,
+          readingMinutes: minutesToRecord,
+        }).catch(() => {});
+      }
     },
-    [handleRecordReadingSession]
+    [
+      handleRecordReadingSession,
+      canonicalAccountId,
+      user?.uid,
+      user?.role,
+      user?.email,
+      user?.name,
+      user?.displayName,
+      myRegistration?.id,
+      myRegistration?.email,
+      myRegistration?.cccdNumber,
+      myRegistration?.studentName,
+      myRegistration?.className,
+      myKhktCccd,
+    ]
   );
 
   // Navigation tab select

@@ -350,10 +350,18 @@ export const LoginCard: React.FC<AuthCardProps> = ({
       return;
     }
 
-    if (newPassword.length < 6) {
+    if (newPassword.length < 8) {
       setPasswordFeedback({
         type: "error",
-        text: "Mật khẩu mới phải có ít nhất 6 ký tự.",
+        text: "Mật khẩu mới phải có ít nhất 8 ký tự.",
+      });
+      return;
+    }
+
+    if (newPassword === currentPassword) {
+      setPasswordFeedback({
+        type: "error",
+        text: "Mật khẩu mới phải khác mật khẩu hiện tại.",
       });
       return;
     }
@@ -836,7 +844,7 @@ export const LoginCard: React.FC<AuthCardProps> = ({
                     <span>2. Đổi Mật khẩu bảo mật</span>
                   </span>
                   <span className="text-[10px] font-medium text-stone-500 dark:text-slate-400">
-                    Xác thực lại qua Firebase Auth
+                    Tối thiểu 8 ký tự · Bảo mật READ+
                   </span>
                 </div>
 
@@ -879,7 +887,7 @@ export const LoginCard: React.FC<AuthCardProps> = ({
                           type={showNewPassword ? "text" : "password"}
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="Từ 6 ký tự trở lên..."
+                          placeholder="Từ 8 ký tự trở lên..."
                           className="w-full pl-9 pr-9 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-stone-900 dark:text-white focus:outline-none focus:border-[#2D6A4F]"
                         />
                         <button

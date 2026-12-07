@@ -7,8 +7,6 @@ import {
   activeSegmentMs,
   classifyAfkPauseReason,
   completedReadingMinutes,
-  getAfkWarningRemainingSeconds,
-  READING_IDLE_TIMEOUT_MS,
   MAX_READING_SECONDS,
 } from "../utils/activeReadingTime";
 import {
@@ -29,6 +27,7 @@ import {
   saveStudentReadingJournal,
   deleteStudentReadingJournal,
 } from "../services/readingJournalService";
+import { computeUnifiedJournalStats } from "../utils/journalSync";
 import {
   Bookmark,
   Share2,
@@ -155,7 +154,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
               currentResumeTimestampRef.current,
               now,
               lastTickAtRef.current,
-              lastInteractionAtRef.current
+              lastInteractionAtRef.current,
+              false
             )
           : 0;
       return Math.min(MAX_READING_SECONDS * 1000, Math.max(0, accumulatedMsRef.current + activeDelta));
@@ -208,7 +208,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
               startAt,
               now,
               lastTickAtRef.current,
-              lastInteractionAtRef.current
+              lastInteractionAtRef.current,
+              false
             );
             accumulatedMsRef.current = Math.min(
               MAX_READING_SECONDS * 1000,
@@ -261,7 +262,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             return;
           }
 
-          const isIdleAfk = now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS;
+          // AFK không tương tác chỉ áp dụng cho sách online trên app, không áp dụng cho đồng hồ bấm giờ thủ công / sách giấy
+          const isIdleAfk = false;
           const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
           if (isIdleAfk || isSuspendedGap) {
             if (currentResumeTimestampRef.current !== null) {
@@ -270,7 +272,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
                 startAt,
                 now,
                 lastTickAtRef.current,
-                lastInteractionAtRef.current
+                lastInteractionAtRef.current,
+                false
               );
               accumulatedMsRef.current = Math.min(
                 MAX_READING_SECONDS * 1000,
@@ -300,13 +303,7 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             return;
           }
 
-          updateAfkWarning(
-            getAfkWarningRemainingSeconds(
-              now,
-              lastInteractionAtRef.current,
-              READING_IDLE_TIMEOUT_MS
-            )
-          );
+          updateAfkWarning(null);
 
           const totalMs = computeExactElapsedMs(now);
           const nextSec = Math.min(MAX_READING_SECONDS, Math.floor(totalMs / 1000));
@@ -359,7 +356,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             startAt,
             now,
             lastTickAtRef.current,
-            lastInteractionAtRef.current
+            lastInteractionAtRef.current,
+            false
           );
           accumulatedMsRef.current = Math.min(
             MAX_READING_SECONDS * 1000,
@@ -415,7 +413,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
           startAt,
           now,
           lastTickAtRef.current,
-          lastInteractionAtRef.current
+          lastInteractionAtRef.current,
+          false
         );
         accumulatedMsRef.current = Math.min(
           MAX_READING_SECONDS * 1000,
@@ -929,9 +928,10 @@ export const JournalView: React.FC<JournalViewProps> = React.memo(({
     );
   }, [entries, historySearch]);
 
-  const totalSessions = entries.length;
-  const totalMinutesLogged = entries.reduce((sum, e) => sum + (e.readingMinutes || 20), 0);
-  const uniqueBooksCount = new Set(entries.map((e) => e.bookTitle.toLowerCase())).size;
+  const { totalSessions, totalMinutesLogged, uniqueBooksCount } = useMemo(
+    () => computeUnifiedJournalStats(cloudJournals, entries),
+    [cloudJournals, entries]
+  );
 
   // Touch handlers for Mobile Bottom Sheet Drawer
   const handleTouchStart = (e: React.TouchEvent) => {
