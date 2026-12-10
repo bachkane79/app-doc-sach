@@ -61,9 +61,13 @@ export function activeSegmentMs(
   now: number,
   lastTick: number | null,
   lastInteraction: number,
-  enforceIdleTimeout: boolean = true
+  enforceIdleTimeout: boolean = true,
+  enforceAfk: boolean = true
 ): number {
   if (start === null) return 0;
+  if (!enforceAfk) {
+    return Math.max(0, now - start);
+  }
   const idleCap = enforceIdleTimeout ? lastInteraction + READING_IDLE_TIMEOUT_MS : now;
   const end = Math.min(now, idleCap, (lastTick ?? start) + 2_000);
   return Math.max(0, end - start);

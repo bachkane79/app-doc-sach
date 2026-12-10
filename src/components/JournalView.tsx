@@ -15,6 +15,7 @@ import {
   playGentleAfkChime,
 } from "../utils/afkNotifier";
 import { AfkReadingAlert } from "./AfkReadingAlert";
+import { useGlobalAfkSettings } from "../utils/afkSettings";
 import {
   acquireGlobalReadingTimerLock,
   releaseGlobalReadingTimerLock,
@@ -132,7 +133,18 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
       }
     };
 
+    const { afkEnabled } = useGlobalAfkSettings();
+    const afkEnabledRef = useRef<boolean>(afkEnabled);
+    useEffect(() => {
+      afkEnabledRef.current = afkEnabled;
+      if (!afkEnabled) {
+        setAfkAlert(null);
+        updateAfkWarning(null);
+      }
+    }, [afkEnabled]);
+
     const triggerAfkAlert = (reason: AfkPauseReason, nowMs: number) => {
+      if (!afkEnabledRef.current) return;
       updateAfkWarning(null);
       setAfkAlert({ reason, pausedAtMs: nowMs });
       if (reason !== "visibility") {
@@ -149,13 +161,14 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
     const computeExactElapsedMs = (now: number = Date.now()): number => {
       const activeDelta =
         currentResumeTimestampRef.current !== null &&
-        (typeof document === "undefined" || document.visibilityState === "visible")
+        (!afkEnabledRef.current || typeof document === "undefined" || document.visibilityState === "visible")
           ? activeSegmentMs(
               currentResumeTimestampRef.current,
               now,
               lastTickAtRef.current,
               lastInteractionAtRef.current,
-              false
+              false,
+              afkEnabledRef.current
             )
           : 0;
       return Math.min(MAX_READING_SECONDS * 1000, Math.max(0, accumulatedMsRef.current + activeDelta));
@@ -200,7 +213,7 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
     // Tự động tạm dừng khi chuyển tab / thu nhỏ app (không tự chạy lại khi quay lại; học sinh bấm Tiếp tục)
     useEffect(() => {
       const handleVisibilityChange = () => {
-        if (document.visibilityState === "hidden") {
+        if (afkEnabledRef.current && document.visibilityState === "hidden") {
           if (currentResumeTimestampRef.current !== null) {
             const now = Date.now();
             const startAt = currentResumeTimestampRef.current;
@@ -209,7 +222,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
               now,
               lastTickAtRef.current,
               lastInteractionAtRef.current,
-              false
+              false,
+              afkEnabledRef.current
             );
             accumulatedMsRef.current = Math.min(
               MAX_READING_SECONDS * 1000,
@@ -258,13 +272,14 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
           if (!isGlobalReadingTimerOwner("journal-stopwatch")) return;
           const now = Date.now();
 
-          if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+          if (afkEnabledRef.current && typeof document !== "undefined" && document.visibilityState !== "visible") {
             return;
           }
 
           // AFK không tương tác chỉ áp dụng cho sách online trên app, không áp dụng cho đồng hồ bấm giờ thủ công / sách giấy
           const isIdleAfk = false;
-          const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
+          const isSuspendedGap =
+            afkEnabledRef.current && lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
           if (isIdleAfk || isSuspendedGap) {
             if (currentResumeTimestampRef.current !== null) {
               const startAt = currentResumeTimestampRef.current;
@@ -273,7 +288,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
                 now,
                 lastTickAtRef.current,
                 lastInteractionAtRef.current,
-                false
+                false,
+                afkEnabledRef.current
               );
               accumulatedMsRef.current = Math.min(
                 MAX_READING_SECONDS * 1000,
@@ -357,7 +373,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
             now,
             lastTickAtRef.current,
             lastInteractionAtRef.current,
-            false
+            false,
+            afkEnabledRef.current
           );
           accumulatedMsRef.current = Math.min(
             MAX_READING_SECONDS * 1000,
@@ -414,7 +431,8 @@ const JournalStopwatchWidget: React.FC<JournalStopwatchWidgetProps> = React.memo
           now,
           lastTickAtRef.current,
           lastInteractionAtRef.current,
-          false
+          false,
+          afkEnabledRef.current
         );
         accumulatedMsRef.current = Math.min(
           MAX_READING_SECONDS * 1000,

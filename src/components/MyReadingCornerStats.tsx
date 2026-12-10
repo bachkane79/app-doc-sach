@@ -68,6 +68,7 @@ import {
   playGentleAfkChime,
 } from "../utils/afkNotifier";
 import { AfkReadingAlert } from "./AfkReadingAlert";
+import { useGlobalAfkSettings } from "../utils/afkSettings";
 
 export interface MyReadingCornerStatsProps {
   stats?: ReadingStats;
@@ -192,7 +193,18 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
     }
   };
 
+  const { afkEnabled } = useGlobalAfkSettings();
+  const afkEnabledRef = useRef<boolean>(afkEnabled);
+  useEffect(() => {
+    afkEnabledRef.current = afkEnabled;
+    if (!afkEnabled) {
+      setAfkAlert(null);
+      updateAfkWarning(null);
+    }
+  }, [afkEnabled]);
+
   const triggerAfkAlert = (reason: AfkPauseReason, nowMs: number) => {
+    if (!afkEnabledRef.current) return;
     updateAfkWarning(null);
     setAfkAlert({ reason, pausedAtMs: nowMs });
     if (reason !== "visibility") {
@@ -249,13 +261,14 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       isReadingRef.current &&
       !isPausedRef.current &&
       activeStartTimeRef.current !== null &&
-      (typeof document === "undefined" || document.visibilityState === "visible")
+      (!afkEnabledRef.current || typeof document === "undefined" || document.visibilityState === "visible")
         ? activeSegmentMs(
             activeStartTimeRef.current,
             Date.now(),
             lastTickAtRef.current,
             lastInteractionAtRef.current,
-            isIntegratedReaderOpenRef.current
+            isIntegratedReaderOpenRef.current,
+            afkEnabledRef.current
           )
         : 0;
     return Math.min(
@@ -368,7 +381,7 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       updateAfkWarning(null);
     };
     const pauseCornerForBackground = () => {
-      if (!isReadingRef.current) return;
+      if (!isReadingRef.current || !afkEnabledRef.current) return;
       const wasActivelyRunning = !isPausedRef.current && !isManuallyPausedRef.current;
       const now = Date.now();
       if (!isPausedRef.current && activeStartTimeRef.current !== null) {
@@ -380,7 +393,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
               now,
               lastTickAtRef.current,
               lastInteractionAtRef.current,
-              isIntegratedReaderOpenRef.current
+              isIntegratedReaderOpenRef.current,
+              afkEnabledRef.current
             )
         );
       }
@@ -469,7 +483,7 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
         isIntervalTickingRef.current = true;
         try {
           const now = Date.now();
-          if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+          if (afkEnabledRef.current && typeof document !== "undefined" && document.visibilityState !== "visible") {
             if (activeStartTimeRef.current !== null) {
               accumulatedMsRef.current = Math.min(
                 MAX_READING_SECONDS * 1000,
@@ -479,7 +493,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
                     now,
                     lastTickAtRef.current,
                     lastInteractionAtRef.current,
-                    isIntegratedReaderOpenRef.current
+                    isIntegratedReaderOpenRef.current,
+                    afkEnabledRef.current
                   )
               );
               activeStartTimeRef.current = null;
@@ -514,10 +529,11 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
           }
 
           // AFK không tương tác chỉ áp dụng khi đang mở khung đọc sách online trong app
-          const enforceIdleAfk = isIntegratedReaderOpenRef.current;
+          const enforceIdleAfk = afkEnabledRef.current && isIntegratedReaderOpenRef.current;
           const isIdleAfk =
             enforceIdleAfk && now - lastInteractionAtRef.current >= READING_IDLE_TIMEOUT_MS;
-          const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
+          const isSuspendedGap =
+            afkEnabledRef.current && lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
           if (isIdleAfk || isSuspendedGap) {
             if (activeStartTimeRef.current !== null) {
               accumulatedMsRef.current = Math.min(
@@ -528,7 +544,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
                     now,
                     lastTickAtRef.current,
                     lastInteractionAtRef.current,
-                    enforceIdleAfk
+                    enforceIdleAfk,
+                    afkEnabledRef.current
                   )
               );
               activeStartTimeRef.current = null;
@@ -602,7 +619,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
                   now,
                   lastTickAtRef.current,
                   lastInteractionAtRef.current,
-                  enforceIdleAfk
+                  enforceIdleAfk,
+                  afkEnabledRef.current
                 )
             )
           );
@@ -1188,7 +1206,8 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
               now,
               lastTickAtRef.current,
               lastInteractionAtRef.current,
-              isIntegratedReaderOpenRef.current
+              isIntegratedReaderOpenRef.current,
+              afkEnabledRef.current
             )
         );
       }

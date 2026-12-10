@@ -11,6 +11,7 @@ import {
   playGentleAfkChime,
 } from "../utils/afkNotifier";
 import { AfkReadingAlert, useAfkDocumentTitle } from "./AfkReadingAlert";
+import { useGlobalAfkSettings } from "../utils/afkSettings";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Globe,
@@ -394,8 +395,19 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     }
   }, []);
 
+  const { afkEnabled } = useGlobalAfkSettings();
+  const afkEnabledRef = useRef<boolean>(afkEnabled);
+  useEffect(() => {
+    afkEnabledRef.current = afkEnabled;
+    if (!afkEnabled) {
+      setAfkAlert(null);
+      updateAfkWarning(null);
+    }
+  }, [afkEnabled, updateAfkWarning]);
+
   const triggerAfkAlert = useCallback(
     (reason: AfkPauseReason, nowMs: number) => {
+      if (!afkEnabledRef.current) return;
       updateAfkWarning(null);
       setAfkAlert({ reason, pausedAtMs: nowMs });
       if (reason !== "visibility") {
@@ -421,7 +433,16 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
   // Giới hạn trần tối đa 60 phút/lượt (MAX_SAFE_EXTERNAL_READING_SECONDS)
   const computeExactElapsedMs = useCallback((): number => {
     const activeDelta =
-      startTimeRef.current !== null ? activeSegmentMs(startTimeRef.current, Date.now(), lastObservedTickRef.current, lastInteractionRef.current) : 0;
+      startTimeRef.current !== null
+        ? activeSegmentMs(
+            startTimeRef.current,
+            Date.now(),
+            lastObservedTickRef.current,
+            lastInteractionRef.current,
+            true,
+            afkEnabledRef.current
+          )
+        : 0;
     return Math.min(
       MAX_SAFE_EXTERNAL_READING_SECONDS * 1000,
       Math.max(0, accumulatedMsRef.current + activeDelta)
@@ -536,7 +557,15 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
       if (startTimeRef.current !== null) {
         accumulatedMsRef.current = Math.min(
           MAX_SAFE_EXTERNAL_READING_SECONDS * 1000,
-          accumulatedMsRef.current + activeSegmentMs(startTimeRef.current, now, lastObservedTickRef.current, lastInteractionRef.current)
+          accumulatedMsRef.current +
+            activeSegmentMs(
+              startTimeRef.current,
+              now,
+              lastObservedTickRef.current,
+              lastInteractionRef.current,
+              true,
+              afkEnabledRef.current
+            )
         );
         startTimeRef.current = null;
       }
@@ -679,7 +708,7 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
     if (!isOpen || inline) return;
 
     const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === "hidden") {
+      if (afkEnabledRef.current && document.visibilityState === "hidden") {
         const wasRunning = !isManuallyPausedRef.current;
         pauseTimerAndAccumulate(true);
         isManuallyPausedRef.current = true;
@@ -774,10 +803,14 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
           return;
         }
 
-        const isHidden = document.visibilityState !== "visible";
-        const isIdle = now - lastInteractionRef.current >= AFK_TIMEOUT_SECONDS * 1000;
+        const isHidden = afkEnabledRef.current && document.visibilityState !== "visible";
+        const isIdle =
+          afkEnabledRef.current &&
+          now - lastInteractionRef.current >= AFK_TIMEOUT_SECONDS * 1000;
         const isSuspended =
-          lastObservedTickRef.current !== null && now - lastObservedTickRef.current > 2000;
+          afkEnabledRef.current &&
+          lastObservedTickRef.current !== null &&
+          now - lastObservedTickRef.current > 2000;
         if (isHidden || isIdle || isSuspended) {
           pauseTimerAndAccumulate(true);
           isManuallyPausedRef.current = true;
@@ -789,11 +822,13 @@ export const ExternalWebLinkReader: React.FC<ExternalWebLinkReaderProps> = ({
           return;
         }
         updateAfkWarning(
-          getAfkWarningRemainingSeconds(
-            now,
-            lastInteractionRef.current,
-            AFK_TIMEOUT_SECONDS * 1000
-          )
+          afkEnabledRef.current
+            ? getAfkWarningRemainingSeconds(
+                now,
+                lastInteractionRef.current,
+                AFK_TIMEOUT_SECONDS * 1000
+              )
+            : null
         );
         if (startTimeRef.current === null) startTimeRef.current = now;
         lastObservedTickRef.current = now;

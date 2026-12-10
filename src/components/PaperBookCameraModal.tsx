@@ -12,6 +12,7 @@ import {
   playGentleAfkChime,
 } from "../utils/afkNotifier";
 import { AfkReadingAlert } from "./AfkReadingAlert";
+import { useGlobalAfkSettings } from "../utils/afkSettings";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Book, PaperReadingSession, PaperVerificationQuestion } from "../types";
 import { DEFAULT_BOOKS } from "../data/defaultBooks";
@@ -471,8 +472,19 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     }
   }, []);
 
+  const { afkEnabled } = useGlobalAfkSettings();
+  const afkEnabledRef = useRef<boolean>(afkEnabled);
+  useEffect(() => {
+    afkEnabledRef.current = afkEnabled;
+    if (!afkEnabled) {
+      setAfkAlert(null);
+      updateAfkWarning(null);
+    }
+  }, [afkEnabled, updateAfkWarning]);
+
   const triggerAfkAlert = useCallback(
     (reason: AfkPauseReason, nowMs: number, activeTitle: string) => {
+      if (!afkEnabledRef.current) return;
       updateAfkWarning(null);
       setAfkAlert({ reason, pausedAtMs: nowMs });
       if (reason !== "visibility") {
@@ -586,12 +598,12 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     const tick = () => {
       const now = Date.now();
       const seconds = Math.min(MAX_READING_SECONDS, accumulatedSecondsRef.current +
-        activeSegmentMs(activeStartTimestampRef.current, now, lastPaperTickRef.current, lastPaperInteractionRef.current, false) / 1000);
+        activeSegmentMs(activeStartTimestampRef.current, now, lastPaperTickRef.current, lastPaperInteractionRef.current, false, afkEnabledRef.current) / 1000);
       const lostLock = !isGlobalReadingTimerOwner("paper-reader");
-      const isHidden = document.visibilityState !== "visible";
+      const isHidden = afkEnabledRef.current && document.visibilityState !== "visible";
       // AFK không tương tác chỉ áp dụng cho sách online trên app, không áp dụng khi đọc sách giấy
       const isIdle = false;
-      const isSuspended = now - (lastPaperTickRef.current ?? now) > 2000;
+      const isSuspended = afkEnabledRef.current && now - (lastPaperTickRef.current ?? now) > 2000;
       const reachedMax = seconds >= MAX_READING_SECONDS;
       const shouldPause = lostLock || isHidden || isIdle || isSuspended || reachedMax;
       accumulatedSecondsRef.current = seconds;
@@ -842,7 +854,7 @@ export const PaperBookCameraModal: React.FC<PaperBookCameraModalProps> = ({
     if (activeStartTimestampRef.current !== null) {
       accumulatedSecondsRef.current += Math.max(
         0,
-        activeSegmentMs(activeStartTimestampRef.current, Date.now(), lastPaperTickRef.current, lastPaperInteractionRef.current, false) / 1000
+        activeSegmentMs(activeStartTimestampRef.current, Date.now(), lastPaperTickRef.current, lastPaperInteractionRef.current, false, afkEnabledRef.current) / 1000
       );
       activeStartTimestampRef.current = null;
     }

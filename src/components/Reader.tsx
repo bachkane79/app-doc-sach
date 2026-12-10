@@ -11,6 +11,7 @@ import {
   playGentleAfkChime,
 } from "../utils/afkNotifier";
 import { AfkReadingAlert, useAfkDocumentTitle } from "./AfkReadingAlert";
+import { useGlobalAfkSettings } from "../utils/afkSettings";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   Book,
@@ -338,8 +339,19 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       }
     }, []);
 
+    const { afkEnabled } = useGlobalAfkSettings();
+    const afkEnabledRef = useRef<boolean>(afkEnabled);
+    useEffect(() => {
+      afkEnabledRef.current = afkEnabled;
+      if (!afkEnabled) {
+        setAfkAlert(null);
+        updateAfkWarning(null);
+      }
+    }, [afkEnabled, updateAfkWarning]);
+
     const triggerAfkAlert = useCallback(
       (reason: AfkPauseReason, nowMs: number) => {
+        if (!afkEnabledRef.current) return;
         updateAfkWarning(null);
         setAfkAlert({ reason, pausedAtMs: nowMs });
         if (reason !== "visibility") {
@@ -463,8 +475,15 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         isReadingRef.current &&
         !isPausedRef.current &&
         activeStartTimeRef.current !== null &&
-        (typeof document === "undefined" || document.visibilityState === "visible")
-          ? activeSegmentMs(activeStartTimeRef.current, Date.now(), lastTickAtRef.current, lastInteractionAtRef.current)
+        (!afkEnabledRef.current || typeof document === "undefined" || document.visibilityState === "visible")
+          ? activeSegmentMs(
+              activeStartTimeRef.current,
+              Date.now(),
+              lastTickAtRef.current,
+              lastInteractionAtRef.current,
+              true,
+              afkEnabledRef.current
+            )
           : 0;
       return Math.min(
         MAX_READER_SESSION_SECONDS * 1000,
@@ -679,13 +698,21 @@ export const Reader: React.FC<ReaderProps> = React.memo(
     // Tự động tạm dừng (pause) ngay khi chuyển tab / khóa màn hình (visibilitychange) và theo dõi tương tác chống AFK 5 phút
     useEffect(() => {
       const pauseForBackground = (sendBeaconOnHide = false) => {
-        if (!isReadingRef.current) return;
+        if (!isReadingRef.current || !afkEnabledRef.current) return;
         const wasActivelyRunning = !isPausedRef.current && !isManuallyPausedRef.current;
         const now = Date.now();
         if (!isPausedRef.current && activeStartTimeRef.current !== null) {
           accumulatedMsRef.current = Math.min(
             MAX_READER_SESSION_SECONDS * 1000,
-            accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
+            accumulatedMsRef.current +
+              activeSegmentMs(
+                activeStartTimeRef.current,
+                now,
+                lastTickAtRef.current,
+                lastInteractionAtRef.current,
+                true,
+                afkEnabledRef.current
+              )
           );
         }
         activeStartTimeRef.current = null;
@@ -813,11 +840,19 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             const now = Date.now();
 
             // 1. Kiểm tra Page Visibility (chuyển tab / khóa màn hình)
-            if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+            if (afkEnabledRef.current && typeof document !== "undefined" && document.visibilityState !== "visible") {
               if (activeStartTimeRef.current !== null) {
                 accumulatedMsRef.current = Math.min(
                   MAX_READER_SESSION_SECONDS * 1000,
-                  accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
+                  accumulatedMsRef.current +
+                    activeSegmentMs(
+                      activeStartTimeRef.current,
+                      now,
+                      lastTickAtRef.current,
+                      lastInteractionAtRef.current,
+                      true,
+                      afkEnabledRef.current
+                    )
                 );
                 activeStartTimeRef.current = null;
               }
@@ -850,13 +885,26 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             }
 
             // 2. Kiểm tra AFK 5 phút (300 giây không tương tác) -> Tự động tạm dừng để chống cộng phút ảo
-            const isIdleAfk = now - lastInteractionAtRef.current >= READER_AFK_TIMEOUT_MS;
-            const isSuspendedGap = lastTickAtRef.current !== null && now - lastTickAtRef.current > 2000;
+            const isIdleAfk =
+              afkEnabledRef.current &&
+              now - lastInteractionAtRef.current >= READER_AFK_TIMEOUT_MS;
+            const isSuspendedGap =
+              afkEnabledRef.current &&
+              lastTickAtRef.current !== null &&
+              now - lastTickAtRef.current > 2000;
             if (isIdleAfk || isSuspendedGap) {
               if (activeStartTimeRef.current !== null) {
                 accumulatedMsRef.current = Math.min(
                   MAX_READER_SESSION_SECONDS * 1000,
-                  accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
+                  accumulatedMsRef.current +
+                    activeSegmentMs(
+                      activeStartTimeRef.current,
+                      now,
+                      lastTickAtRef.current,
+                      lastInteractionAtRef.current,
+                      true,
+                      afkEnabledRef.current
+                    )
                 );
                 activeStartTimeRef.current = null;
               }
@@ -896,11 +944,13 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             }
 
             updateAfkWarning(
-              getAfkWarningRemainingSeconds(
-                now,
-                lastInteractionAtRef.current,
-                READER_AFK_TIMEOUT_MS
-              )
+              afkEnabledRef.current
+                ? getAfkWarningRemainingSeconds(
+                    now,
+                    lastInteractionAtRef.current,
+                    READER_AFK_TIMEOUT_MS
+                  )
+                : null
             );
 
             const currentDateKey = getVietnamDateKey(new Date(now));
@@ -939,7 +989,15 @@ export const Reader: React.FC<ReaderProps> = React.memo(
             MAX_READER_SESSION_SECONDS * 1000,
             Math.max(
               0,
-              accumulatedMsRef.current + activeSegmentMs(startAnchor, now, lastTickAtRef.current, lastInteractionAtRef.current)
+              accumulatedMsRef.current +
+                activeSegmentMs(
+                  startAnchor,
+                  now,
+                  lastTickAtRef.current,
+                  lastInteractionAtRef.current,
+                  true,
+                  afkEnabledRef.current
+                )
             )
           );
           const nextSec = Math.min(
@@ -1070,7 +1128,15 @@ export const Reader: React.FC<ReaderProps> = React.memo(
         if (isReadingRef.current && !isPausedRef.current && activeStartTimeRef.current !== null) {
           accumulatedMsRef.current = Math.min(
             MAX_READER_SESSION_SECONDS * 1000,
-            accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
+            accumulatedMsRef.current +
+              activeSegmentMs(
+                activeStartTimeRef.current,
+                now,
+                lastTickAtRef.current,
+                lastInteractionAtRef.current,
+                true,
+                afkEnabledRef.current
+              )
           );
           activeStartTimeRef.current = null;
         }
@@ -1216,7 +1282,15 @@ export const Reader: React.FC<ReaderProps> = React.memo(
       if (!isPausedRef.current && activeStartTimeRef.current !== null) {
         accumulatedMsRef.current = Math.min(
           MAX_READER_SESSION_SECONDS * 1000,
-          accumulatedMsRef.current + activeSegmentMs(activeStartTimeRef.current, now, lastTickAtRef.current, lastInteractionAtRef.current)
+          accumulatedMsRef.current +
+            activeSegmentMs(
+              activeStartTimeRef.current,
+              now,
+              lastTickAtRef.current,
+              lastInteractionAtRef.current,
+              true,
+              afkEnabledRef.current
+            )
         );
       }
       activeStartTimeRef.current = null;

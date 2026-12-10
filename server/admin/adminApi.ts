@@ -104,6 +104,38 @@ export async function saveGlobalNotifications(items: GlobalNotificationItem[]): 
 await writeDocument("notifications", items);
 }
 
+export interface GlobalReadingSettings {
+  afkEnabled: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export async function loadGlobalReadingSettings(): Promise<GlobalReadingSettings> {
+  const now = new Date().toISOString();
+  const stored = await readDocument<Partial<GlobalReadingSettings>>("reading_settings", {
+    afkEnabled: true,
+    updatedAt: now,
+  });
+  return {
+    afkEnabled: typeof stored?.afkEnabled === "boolean" ? stored.afkEnabled : true,
+    updatedAt: typeof stored?.updatedAt === "string" && stored.updatedAt ? stored.updatedAt : now,
+    updatedBy: typeof stored?.updatedBy === "string" ? stored.updatedBy : undefined,
+  };
+}
+
+export async function saveGlobalReadingSettings(
+  afkEnabled: boolean,
+  updatedBy?: string
+): Promise<GlobalReadingSettings> {
+  const next: GlobalReadingSettings = {
+    afkEnabled: Boolean(afkEnabled),
+    updatedAt: new Date().toISOString(),
+    updatedBy,
+  };
+  await writeDocument("reading_settings", next);
+  return next;
+}
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
@@ -611,6 +643,37 @@ adminRouter.put("/users/:id/password", requireAdmin, asyncRoute(async (req: Admi
     user: toAdminUserView(target),
     message: `Đã đổi mật khẩu cho ${target.email} thành công.`,
   });
+}));
+
+// Lấy và cập nhật trạng thái bật/tắt AFK toàn hệ thống cho mọi tài khoản
+adminRouter.get("/settings/afk", requireAdmin, asyncRoute(async (_req: AdminRequest, res: Response) => {
+  try {
+    const settings = await loadGlobalReadingSettings();
+    return res.json({ success: true, settings });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+}));
+
+adminRouter.put("/settings/afk", requireAdmin, asyncRoute(async (req: AdminRequest, res: Response) => {
+  try {
+    if (typeof req.body?.afkEnabled !== "boolean") {
+      return res.status(400).json({ error: "Giá trị afkEnabled không hợp lệ." });
+    }
+    const settings = await saveGlobalReadingSettings(
+      req.body.afkEnabled,
+      req.adminUser?.email || OWNER_ADMIN_EMAIL
+    );
+    return res.json({
+      success: true,
+      settings,
+      message: settings.afkEnabled
+        ? "Đã BẬT tính năng tự động tạm dừng AFK cho mọi tài khoản."
+        : "Đã TẮT tính năng AFK cho mọi tài khoản.",
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
 }));
 
 adminRouter.post("/notifications", requireAdmin, asyncRoute(async (req: AdminRequest, res: Response) => {

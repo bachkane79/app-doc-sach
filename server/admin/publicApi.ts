@@ -5,7 +5,7 @@ import fs from "fs";
 import path from "path";
 import { getOriginalPdf, getCover } from "./storageService";
 import { authenticateToken } from "./adminAuth";
-import { loadGlobalNotifications } from "./adminApi";
+import { loadGlobalNotifications, loadGlobalReadingSettings } from "./adminApi";
 import {
   listPublishedBooksCms,
   getPublishedBookCms,
@@ -23,6 +23,22 @@ publicRouter.get("/notifications/active", asyncRoute(async (_req: Request, res: 
     return res.json({ notifications: active });
   } catch {
     return res.json({ notifications: [] });
+  }
+}));
+
+// Lấy cấu hình đọc toàn cục (bao gồm trạng thái bật/tắt AFK cho mọi tài khoản)
+publicRouter.get("/reading-settings", asyncRoute(async (_req: Request, res: Response) => {
+  try {
+    const settings = await loadGlobalReadingSettings();
+    return res.json({
+      afkEnabled: settings.afkEnabled,
+      updatedAt: settings.updatedAt,
+    });
+  } catch {
+    return res.json({
+      afkEnabled: true,
+      updatedAt: new Date().toISOString(),
+    });
   }
 }));
 

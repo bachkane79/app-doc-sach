@@ -9,7 +9,14 @@ import {
   ShieldCheck,
   GraduationCap,
   ArrowLeft,
+  Timer,
+  TimerOff,
 } from "lucide-react";
+import {
+  fetchAdminAfkSettings,
+  updateGlobalAfkSettingByAdmin,
+  useGlobalAfkSettings,
+} from "../../utils/afkSettings";
 import {
   Book,
   StudentExperimentRegistration,
@@ -120,6 +127,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [unreadJournalsCount, setUnreadJournalsCount] = useState<number>(() =>
     getCachedReadingJournals().filter((j) => !j.adminRead).length
   );
+  const { afkEnabled } = useGlobalAfkSettings();
+  const [isTogglingAfk, setIsTogglingAfk] = useState<boolean>(false);
+  const [afkToggleNotice, setAfkToggleNotice] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    void fetchAdminAfkSettings(getAdminAuthHeaders);
+  }, [getAdminAuthHeaders]);
+
+  const handleToggleAfk = async () => {
+    if (isTogglingAfk) return;
+    setIsTogglingAfk(true);
+    setAfkToggleNotice(null);
+    const nextEnabled = !afkEnabled;
+    const res = await updateGlobalAfkSettingByAdmin(nextEnabled, getAdminAuthHeaders);
+    setIsTogglingAfk(false);
+    if (res.ok) {
+      setAfkToggleNotice({
+        type: "ok",
+        text: res.message || (nextEnabled ? "Đã BẬT AFK." : "Đã TẮT AFK."),
+      });
+    } else {
+      setAfkToggleNotice({
+        type: "err",
+        text: res.error || "Không thể cập nhật chế độ AFK.",
+      });
+    }
+    window.setTimeout(() => {
+      setAfkToggleNotice(null);
+    }, 4000);
+  };
 
   useEffect(() => {
     const syncUnreadCount = () => {
@@ -230,6 +270,83 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="text-[11px] font-mono text-emerald-100/90 truncate bg-black/20 px-2.5 py-1 rounded-lg">
                 {user?.email || ADMIN_EMAIL}
               </div>
+            </div>
+
+            {/* Global AFK Toggle Card */}
+            <div
+              className={`p-3 rounded-xl border transition-colors space-y-2 ${
+                afkEnabled
+                  ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70"
+                  : "bg-amber-50/90 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {afkEnabled ? (
+                    <Timer className="w-4 h-4 text-[#1B4332] dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <TimerOff className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                  )}
+                  <span className="text-xs font-bold text-stone-900 dark:text-white truncate">
+                    Chế độ chống AFK
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  id="admin-afk-toggle-btn"
+                  role="switch"
+                  aria-checked={afkEnabled}
+                  aria-label="Bật hoặc tắt chế độ tự động tạm dừng AFK cho mọi tài khoản"
+                  disabled={isTogglingAfk}
+                  onClick={handleToggleAfk}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 ${
+                    afkEnabled
+                      ? "bg-[#1B4332] dark:bg-emerald-500"
+                      : "bg-stone-300 dark:bg-slate-600"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      afkEnabled ? "translate-x-6" : "translate-x-1"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    afkEnabled
+                      ? "bg-emerald-100 text-[#1B4332] dark:bg-emerald-900/70 dark:text-emerald-300"
+                      : "bg-amber-200/80 text-amber-950 dark:bg-amber-900/70 dark:text-amber-200"
+                  }`}
+                >
+                  {isTogglingAfk
+                    ? "Đang lưu..."
+                    : afkEnabled
+                    ? "Đang BẬT"
+                    : "Đang TẮT"}
+                </span>
+              </div>
+
+              <p className="text-[11px] leading-snug text-stone-600 dark:text-slate-300">
+                {afkEnabled
+                  ? "Đang áp dụng tự tạm dừng AFK cho toàn bộ tài khoản."
+                  : "Đã tắt AFK — mọi tài khoản sẽ không bị tự tạm dừng."}
+              </p>
+
+              {afkToggleNotice && (
+                <div
+                  role="status"
+                  className={`text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border ${
+                    afkToggleNotice.type === "ok"
+                      ? "bg-white/90 dark:bg-slate-900/80 border-emerald-300 dark:border-emerald-700 text-[#1B4332] dark:text-emerald-300"
+                      : "bg-rose-50 dark:bg-rose-950/70 border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200"
+                  }`}
+                >
+                  {afkToggleNotice.text}
+                </div>
+              )}
             </div>
 
             {/* Sidebar Modules */}
