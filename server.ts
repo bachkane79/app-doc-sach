@@ -4,6 +4,9 @@ import { sendStoredFile } from "./server/storage/sendFile.ts";
 import { asyncRoute } from "./server/http.ts";
 import { readDocument, writeDocument } from "./src/db/documentStore.ts";
 import express, { Request, Response } from "express";
+import compression from "compression";
+import { createHash } from "node:crypto";
+import type { Book } from "./src/types.ts";
 import fs from "fs";
 import path from "path";
 import { GoogleGenAI } from "@google/genai";
@@ -120,6 +123,11 @@ function findUnabridgedBook(query: string, targetId?: string): (typeof UNABRIDGE
 
 export const app = express();
 app.set("trust proxy", 1);
+app.use(compression({
+  filter(req, res) {
+    return !req.headers.range && compression.filter(req, res);
+  },
+}));
 app.use("/api", (_req, res, next) => {
   res.set("Cache-Control", "no-store");
   res.set("Netlify-CDN-Cache-Control", "no-store");
@@ -851,6 +859,7 @@ app.get("/api/books/check-iframe", asyncRoute(async (req: Request, res: Response
 app.get("/api/books/uploaded", asyncRoute(async (_req: Request, res: Response) => {
   try {
     const books = (await loadUserUploadedBooks());
+    res.set("Cache-Control", "private, no-cache");
     return res.json({ success: true, books });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || "Lỗi tải sách thư viện." });
@@ -4147,17 +4156,56 @@ const KHKT_DEFAULT_CATALOG_FILE = path.join(
   "khkt_default_catalog.json"
 );
 
-async function loadAdminDefaultCatalog(): Promise<any[]> {
-const stored = await readDocument<any[]>("default_catalog", INITIAL_BOOKS, KHKT_DEFAULT_CATALOG_FILE); const ids = new Set(stored.map(b=>b?.id)); return [...stored, ...INITIAL_BOOKS.filter(b=>!ids.has(b.id))];
+async function loadAdminDefaultCatalog(): Promise<Book[]> {
+  const stored = await readDocument<Book[]>("default_catalog", INITIAL_BOOKS, KHKT_DEFAULT_CATALOG_FILE);
+  const ids = new Set(stored.map(book => book?.id));
+  return [...stored, ...INITIAL_BOOKS.filter(book => !ids.has(book.id))];
 }
 
 async function saveAdminDefaultCatalog(books: any[]) {
 await writeDocument("default_catalog", books);
 }
 
+const embeddedPdfPrefix = /^data:application\/pdf;base64,/i;
+
+function embeddedCatalogPdf(book: Book): string | undefined {
+  return [book.pdfDataUrl, book.pdfUrl, book.fileUrl, book.readUrl]
+    .find(value => typeof value === "string" && embeddedPdfPrefix.test(value));
+}
+
+function serializeCatalogBook(book: Book): Book {
+  if (!book?.id || !embeddedCatalogPdf(book)) return book;
+
+  const pdfUrl = `/api/khkt/default-catalog/${encodeURIComponent(book.id)}/pdf`;
+  return {
+    ...book,
+    pdfDataUrl: undefined,
+    pdfUrl,
+    fileUrl: pdfUrl,
+    readUrl: book.readUrl && embeddedPdfPrefix.test(book.readUrl) ? pdfUrl : book.readUrl,
+  };
+}
+
 app.get("/api/khkt/default-catalog", asyncRoute(async (_req: Request, res: Response) => {
   const books = (await loadAdminDefaultCatalog());
-  return res.json({ books });
+  res.set("Cache-Control", "private, no-cache");
+  return res.json({ books: books.map(serializeCatalogBook) });
+}));
+
+app.get("/api/khkt/default-catalog/:bookId/pdf", asyncRoute(async (req: Request, res: Response) => {
+  const books = await loadAdminDefaultCatalog();
+  const book = books.find(item => item?.id === req.params.bookId);
+  const dataUrl = book && embeddedCatalogPdf(book);
+  if (!dataUrl) return res.status(404).json({ error: "Không tìm thấy tệp PDF." });
+
+  const body = Buffer.from(dataUrl.replace(embeddedPdfPrefix, ""), "base64");
+  sendStoredFile(req, res, {
+    key: req.params.bookId,
+    body,
+    contentType: "application/pdf",
+    etag: '"' + createHash("sha256").update(body).digest("hex") + '"',
+    size: body.length,
+  });
 }));
 
 app.post("/api/khkt/default-catalog", requireKhktOwnerAdmin, asyncRoute(async (req: Request, res: Response) => {
@@ -4235,7 +4283,7 @@ app.post("/api/khkt/default-catalog", requireKhktOwnerAdmin, asyncRoute(async (r
   const filtered = books.filter((b: any) => b.id !== newBook.id);
   const updated = [newBook, ...filtered];
   (await saveAdminDefaultCatalog(updated));
-  return res.json({ book: newBook, books: updated });
+  return res.json({ book: serializeCatalogBook(newBook), books: updated.map(serializeCatalogBook) });
 }));
 
 app.patch("/api/khkt/default-catalog/:bookId", requireKhktOwnerAdmin, asyncRoute(async (req: Request, res: Response) => {
@@ -4265,7 +4313,7 @@ app.patch("/api/khkt/default-catalog/:bookId", requireKhktOwnerAdmin, asyncRoute
 
   books[idx] = updatedBook;
   (await saveAdminDefaultCatalog(books));
-  return res.json({ book: updatedBook, books });
+  return res.json({ book: serializeCatalogBook(updatedBook), books: books.map(serializeCatalogBook) });
 }));
 
 app.delete("/api/khkt/default-catalog/:bookId", requireKhktOwnerAdmin, asyncRoute(async (req: Request, res: Response) => {
@@ -4273,7 +4321,7 @@ app.delete("/api/khkt/default-catalog/:bookId", requireKhktOwnerAdmin, asyncRout
   const books = (await loadAdminDefaultCatalog());
   const updated = books.filter((b: any) => b.id !== bookId);
   (await saveAdminDefaultCatalog(updated));
-  return res.json({ books: updated });
+  return res.json({ books: updated.map(serializeCatalogBook) });
 }));
 
 app.post("/api/khkt/default-catalog/reset", requireKhktOwnerAdmin, asyncRoute(async (_req: Request, res: Response) => {
@@ -4818,6 +4866,9 @@ export function initializeServer(options: { frontendDir?: string; indexHtml?: st
       if (!res.headersSent) res.status(status).json({ error: status === 413 ? "Tệp vượt quá dung lượng cho phép." : "Không thể xử lý yêu cầu. Vui lòng thử lại." });
     });
     if (options.indexHtml !== undefined) {
+      app.get(["/assets/*", "/books/*", "/covers/*", "/pdfjs/*"], (_req, res) => {
+        res.status(404).type("text").send("Not found");
+      });
       app.get("*", (_req,res) => { res.type("html").set("Cache-Control","no-cache").send(options.indexHtml); });
     } else if (options.frontendDir) {
       app.use(express.static(options.frontendDir, { index: false }));

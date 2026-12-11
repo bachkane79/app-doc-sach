@@ -22,7 +22,6 @@ export default defineConfig(() => {
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('firebase')) return 'vendor-firebase';
             if (id.includes('pdfjs-dist') || id.includes('pdf-lib')) return 'vendor-pdf';
-            if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
             if (id.includes('xlsx')) return 'vendor-xlsx';
             if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
             if (id.includes('lucide-react')) return 'vendor-icons';

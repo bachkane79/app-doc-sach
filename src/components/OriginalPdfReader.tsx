@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import type * as pdfjsLib from "pdfjs-dist";
 import { Book, ReaderTheme } from "../types";
-import { getPdfBlobWithFallback, savePdfBlobToIndexedDB } from "../utils/bookStorage";
+import { getPdfBlobFromIndexedDB, savePdfBlobToIndexedDB } from "../utils/bookStorage";
 import {
   extractCleanPageText,
   loadPdfDocumentWithWorkerFallback,
@@ -129,17 +129,15 @@ export const OriginalPdfReader: React.FC<OriginalPdfReaderProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const currentRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const secondaryRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
-  const objectUrlRef = useRef<string | null>(null);
+  const pdfLoadRef = useRef<AbortController | null>(null);
+  const pdfDocumentRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const reUploadInputRef = useRef<HTMLInputElement | null>(null);
   const pageCacheRef = useRef<Map<number, pdfjsLib.PDFPageProxy>>(new Map());
 
   // Clean up khi unmount
   useEffect(() => {
     return () => {
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-        objectUrlRef.current = null;
-      }
+      pdfLoadRef.current?.abort();
       if (currentRenderTaskRef.current) {
         try {
           currentRenderTaskRef.current.cancel();
@@ -155,6 +153,8 @@ export const OriginalPdfReader: React.FC<OriginalPdfReaderProps> = ({
         }
       }
       pageCacheRef.current.clear();
+      void pdfDocumentRef.current?.loadingTask.destroy().catch(() => {});
+      pdfDocumentRef.current = null;
     };
   }, []);
 
@@ -175,50 +175,56 @@ export const OriginalPdfReader: React.FC<OriginalPdfReaderProps> = ({
 
   // 1. Tải tài liệu PDF từ IndexedDB (hoặc Server Disk)
   const loadPdfDocument = useCallback(async () => {
+    pdfLoadRef.current?.abort();
+    const controller = new AbortController();
+    pdfLoadRef.current = controller;
+    const { signal } = controller;
     setIsLoadingDoc(true);
     setDocError(null);
     setIsPasswordProtected(false);
 
     try {
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-        objectUrlRef.current = null;
-      }
+      const blob = await getPdfBlobFromIndexedDB(book.id);
+      signal.throwIfAborted();
 
-      let blob = await getPdfBlobWithFallback(book.id);
-
-      if (!blob || blob.size === 0) {
-        const potentialUrl =
-          book.fileUrl ||
+      let doc: pdfjsLib.PDFDocumentProxy;
+      if (blob?.size) {
+        const data = await blob.arrayBuffer();
+        doc = await loadPdfDocumentWithWorkerFallback(() => ({
+          data: new Uint8Array(data.slice(0)),
+          enableXfa: false,
+        }), signal);
+      } else {
+        const serverUrl = `/api/books/pdf-file/${encodeURIComponent(book.id)}`;
+        const fallbackUrl = book.fileUrl ||
           (book.id.includes("so-do") ? "/books/so-do.pdf" : null) ||
           (book.id.includes("tat-den") ? "/books/tat-den.pdf" : null);
+        const openUrl = (url: string) => loadPdfDocumentWithWorkerFallback(() => ({
+          url,
+          enableXfa: false,
+          disableStream: true,
+          disableAutoFetch: true,
+        }), signal);
 
-        if (potentialUrl) {
-          try {
-            const res = await fetch(potentialUrl);
-            if (res.ok) {
-              blob = await res.blob();
-            }
-          } catch (fetchErr) {
-            console.warn("Could not fetch PDF from public URL:", potentialUrl, fetchErr);
-          }
+        try {
+          doc = await openUrl(serverUrl);
+        } catch (err: any) {
+          signal.throwIfAborted();
+          const responseError = ["ResponseException", "MissingPDFException", "UnexpectedResponseException"]
+            .includes(err?.name);
+          const hasDistinctFallback = fallbackUrl &&
+            new URL(fallbackUrl, location.href).href !== new URL(serverUrl, location.href).href;
+          if (!responseError || !hasDistinctFallback) throw err;
+          doc = await openUrl(fallbackUrl);
         }
       }
 
-      if (!blob || blob.size === 0) {
-        throw new Error(
-          "Không tìm thấy dữ liệu tệp PDF trong bộ nhớ thiết bị (IndexedDB) hoặc máy chủ. Vui lòng bấm 'Tải lại tệp PDF' bên dưới để nạp lại bản gốc."
-        );
+      if (signal.aborted) {
+        await doc.loadingTask.destroy();
+        return;
       }
-
-      const objectUrl = URL.createObjectURL(blob);
-      objectUrlRef.current = objectUrl;
-
-      // Nạp tài liệu qua PDF.js với Worker tự động khớp phiên bản pdfjsLib.version & cMap tiếng Việt
-      const doc = await loadPdfDocumentWithWorkerFallback(() => ({
-        url: objectUrl,
-        enableXfa: false,
-      }));
+      void pdfDocumentRef.current?.loadingTask.destroy().catch(() => {});
+      pdfDocumentRef.current = doc;
       setPdfDoc(doc);
       setNumPages(doc.numPages);
       pageCacheRef.current.clear();
@@ -232,6 +238,7 @@ export const OriginalPdfReader: React.FC<OriginalPdfReaderProps> = ({
 
       setIsLoadingDoc(false);
     } catch (err: any) {
+      if (signal.aborted) return;
       console.error("Lỗi nạp tệp PDF:", err);
       setIsLoadingDoc(false);
       if (err?.name === "PasswordException" || /password/i.test(err?.message || "")) {

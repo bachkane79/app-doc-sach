@@ -1,13 +1,4 @@
 import React from "react";
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-} from "recharts";
 
 export interface WeeklyReadingChartPoint {
   day: string;
@@ -19,35 +10,21 @@ interface WeeklyReadingChartProps {
 }
 
 export const WeeklyReadingChart: React.FC<WeeklyReadingChartProps> = React.memo(({ data }) => {
+  const maximum = Math.max(1, ...data.map(({ minutes }) => minutes));
+
   return (
-    <div className="h-44 w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 6, right: 6, left: -24, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" vertical={false} opacity={0.25} />
-          <XAxis
-            dataKey="day"
-            axisLine={false}
-            tickLine={false}
-            tick={{ fontSize: 11, fill: "#64748B" }}
-          />
-          <YAxis
-            axisLine={false}
-            tickLine={false}
-            tick={{ fontSize: 11, fill: "#64748B" }}
-          />
-          <Tooltip
-            cursor={{ fill: "rgba(30, 94, 58, 0.08)" }}
-            contentStyle={{
-              borderRadius: "12px",
-              border: "1px solid #E2E8F0",
-              fontSize: "12px",
-            }}
-            formatter={(val: any) => [`${val} phút`, "Thời lượng đọc"]}
-          />
-          <Bar dataKey="minutes" fill="#1E5E3A" radius={[6, 6, 0, 0]} barSize={22} />
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
+    <ul aria-label="Thời lượng đọc theo ngày" className="flex h-44 w-full gap-1">
+      {data.map(({ day, minutes }) => (
+        <li key={day} className="flex min-w-0 flex-1 flex-col items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+          <span>{minutes}<span className="sr-only"> phút</span></span>
+          <div aria-hidden="true" className="flex w-full flex-1 items-end justify-center border-b border-slate-200 dark:border-slate-700">
+            <div className="w-full max-w-[22px] rounded-t-md bg-[#1E5E3A] dark:bg-emerald-500"
+              style={{ height: `${Math.max(0, minutes) / maximum * 100}%` }} />
+          </div>
+          <span>{day}</span>
+        </li>
+      ))}
+    </ul>
   );
 });
 

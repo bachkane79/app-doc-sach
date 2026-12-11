@@ -591,6 +591,7 @@ sqlDbRouter.delete(
 sqlDbRouter.get("/published-books", async (_req: AuthRequest, res: Response) => {
   try {
     const books = await listPublishedBooks();
+    res.set("Cache-Control", "private, no-cache");
     res.json({ status: "success", books });
   } catch (err) {
     console.error("[SQL API] GET /published-books failed:", err);

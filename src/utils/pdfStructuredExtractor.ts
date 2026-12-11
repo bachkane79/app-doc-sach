@@ -64,7 +64,8 @@ export function configurePdfJsWorker(workerIndex: number = 0): string {
 }
 
 export async function loadPdfDocumentWithWorkerFallback(
-  createSourceParams: () => Record<string, any>
+  createSourceParams: () => Record<string, any>,
+  signal?: AbortSignal
 ): Promise<pdfjsLibTypes.PDFDocumentProxy> {
   const pdfjsLib = await loadPdfJsLib();
   const ver = pdfjsLib.version || "4.4.168";
@@ -72,13 +73,16 @@ export async function loadPdfDocumentWithWorkerFallback(
   let lastError: any = null;
 
   for (let i = 0; i < workerCandidates.length; i++) {
+    signal?.throwIfAborted();
+    let loadingTask: pdfjsLibTypes.PDFDocumentLoadingTask | undefined;
+    const abort = () => { void loadingTask?.destroy().catch(() => {}); };
     try {
       if (typeof window !== "undefined" && pdfjsLib.GlobalWorkerOptions) {
         pdfjsLib.GlobalWorkerOptions.workerSrc = workerCandidates[i];
       }
       const useCdnAssets = i < 3;
       const baseParams = createSourceParams();
-      const loadingTask = pdfjsLib.getDocument({
+      loadingTask = pdfjsLib.getDocument({
         cMapUrl: useCdnAssets
           ? `https://unpkg.com/pdfjs-dist@${ver}/cmaps/`
           : "/pdfjs/cmaps/",
@@ -88,13 +92,19 @@ export async function loadPdfDocumentWithWorkerFallback(
           : "/pdfjs/standard_fonts/",
         ...baseParams,
       });
+      signal?.addEventListener("abort", abort, { once: true });
       return await loadingTask.promise;
     } catch (err: any) {
+      await loadingTask?.destroy().catch(() => {});
+      signal?.throwIfAborted();
       lastError = err;
       const msg = String(err?.message || "");
       if (
         err?.name === "PasswordException" ||
         err?.name === "InvalidPDFException" ||
+        err?.name === "ResponseException" ||
+        err?.name === "MissingPDFException" ||
+        err?.name === "UnexpectedResponseException" ||
         /password/i.test(msg)
       ) {
         throw err;
@@ -103,6 +113,8 @@ export async function loadPdfDocumentWithWorkerFallback(
         `[PDF.js Worker Fallback] Nguồn worker #${i + 1} (${workerCandidates[i]}) gặp sự cố, đang chuyển sang nguồn dự phòng...`,
         msg
       );
+    } finally {
+      signal?.removeEventListener("abort", abort);
     }
   }
 
