@@ -270,14 +270,29 @@ export function getPerUserBookProgressKey(userId?: string | null): string {
   return `readplus_book_progress_${norm}`;
 }
 
+const ACTIVE_RAW_ACCOUNT_UID_KEY = "readplus_active_account_raw_uid_v1";
+
 export function setCurrentActiveAccountStorageId(accountId?: string | null): void {
   const normalized = normalizeAccountStorageId(accountId);
   safeSetItem(ACTIVE_ACCOUNT_ID_STORAGE_KEY, normalized);
+  const rawTrimmed = String(accountId || "").trim();
+  safeSetItem(
+    ACTIVE_RAW_ACCOUNT_UID_KEY,
+    normalized === "guest" ? "guest" : rawTrimmed || normalized
+  );
 }
 
 export function getCurrentActiveAccountStorageId(): string {
   const stored = safeGetItem(ACTIVE_ACCOUNT_ID_STORAGE_KEY);
   return normalizeAccountStorageId(stored);
+}
+
+export function getCurrentActiveRawAccountUid(): string {
+  const raw = String(safeGetItem(ACTIVE_RAW_ACCOUNT_UID_KEY) || "").trim();
+  if (raw && normalizeAccountStorageId(raw) !== "guest") {
+    return raw;
+  }
+  return getCurrentActiveAccountStorageId();
 }
 
 export const DEFAULT_READING_TIMER_STATE: PersistedReadingTimerState = {
@@ -390,7 +405,9 @@ export function upsertReadingSessionById(params: {
   const effectiveUser = normalizeAccountStorageId(
     params.userId || getCurrentActiveAccountStorageId()
   );
-  const rawUid = String(params.userId || effectiveUser || "guest").trim();
+  const rawUid = String(
+    params.userId || getCurrentActiveRawAccountUid() || effectiveUser || "guest"
+  ).trim();
   // Sanity cap per single session/save: max 90 minutes, strictly completed 60-second minutes (Math.floor)
   const minutesToCredit = Math.min(90, Math.floor(sec / 60));
   if (minutesToCredit <= 0) return null;

@@ -85,6 +85,69 @@ async function hasPendingOwnKhktRegistration(
   });
 }
 
+async function resolveWritableReaderUid(
+  req: AuthRequest,
+  requestedUidRaw: string
+): Promise<string> {
+  const requestedUid = String(requestedUidRaw || "").trim();
+  if (requestedUid && (await canAccessReader(req, requestedUid))) {
+    return requestedUid;
+  }
+  if (!req.user?.isAdmin && req.user?.uid) {
+    if (!requestedUid) {
+      return req.user.uid;
+    }
+    if (requestedUid.toLowerCase() === req.user.uid.toLowerCase()) {
+      return req.user.uid;
+    }
+    if (await hasPendingOwnKhktRegistration(req, requestedUid)) {
+      return req.user.uid;
+    }
+  }
+  return "";
+}
+
+async function resolveAccessibleReaderScope(req: AuthRequest): Promise<{
+  uids: string[];
+  cccdNumbers: string[];
+  email?: string;
+}> {
+  const uidSet = new Set<string>();
+  const cccdSet = new Set<string>();
+  if (req.user?.uid) {
+    uidSet.add(req.user.uid);
+  }
+  const userEmail = req.user?.email ? req.user.email.trim().toLowerCase() : "";
+
+  if (req.user?.uid || userEmail) {
+    const registrations = await listRegistrations({
+      ...(req.user?.uid ? { uid: req.user.uid } : {}),
+      ...(userEmail ? { email: userEmail } : {}),
+    });
+    for (const reg of registrations) {
+      if (reg.status !== "approved") continue;
+      const regUid = String(reg.uid || "").trim();
+      const regEmail = String(reg.email || "").trim().toLowerCase();
+      const regCccd = String(reg.cccdNumber || "").replace(/\D/g, "");
+      const ownedByUser =
+        (req.user?.uid && regUid === req.user.uid) ||
+        Boolean(userEmail && regEmail === userEmail);
+      if (!ownedByUser) continue;
+      if (regUid) uidSet.add(regUid);
+      if (regCccd) {
+        cccdSet.add(regCccd);
+        uidSet.add("khkt-cccd-" + regCccd);
+      }
+    }
+  }
+
+  return {
+    uids: Array.from(uidSet),
+    cccdNumbers: Array.from(cccdSet),
+    email: userEmail || undefined,
+  };
+}
+
 async function resolveAccessibleJournalFilters(req: AuthRequest): Promise<{
   userIds: string[];
   cccdNumbers: string[];
@@ -141,11 +204,12 @@ sqlDbRouter.get("/users/:uid", requireAuth, async (req: AuthRequest, res: Respon
       res.status(400).json({ error: "Thiếu mã định danh người dùng." });
       return;
     }
-    if (!(await canAccessReader(req, uid))) {
+    const targetUid = await resolveWritableReaderUid(req, uid);
+    if (!targetUid) {
       res.status(403).json({ error: "Bạn không có quyền xem hồ sơ này." });
       return;
     }
-    const user = await getUserByUid(uid);
+    const user = await getUserByUid(targetUid);
     if (!user) {
       res.status(404).json({ error: "Không tìm thấy hồ sơ người dùng.", user: null });
       return;
@@ -160,9 +224,11 @@ sqlDbRouter.get("/users/:uid", requireAuth, async (req: AuthRequest, res: Respon
 sqlDbRouter.post("/users/lookup", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, cccdNumber } = (req.body || {}) as Record<string, string | undefined>;
-    const matches = await lookupUsers(req.user?.isAdmin ? { uid, email, cccdNumber } : {
-      uid: req.user?.uid, email: req.user?.email ?? undefined,
-    });
+    const matches = await lookupUsers(
+      req.user?.isAdmin
+        ? { uid, email, cccdNumber }
+        : await resolveAccessibleReaderScope(req)
+    );
     res.json({ status: "success", users: matches });
   } catch (err) {
     console.error("[SQL API] POST /users/lookup failed:", err);
@@ -181,13 +247,24 @@ sqlDbRouter.put("/users/:uid", requireAuth, async (req: AuthRequest, res: Respon
       req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
     const isAdmin = Boolean(req.user?.isAdmin);
 
-    if (!(await canAccessReader(req, uid))) {
+    const targetUid = await resolveWritableReaderUid(req, uid);
+    if (!targetUid) {
       res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
       return;
     }
-    const saved = await upsertUserProfile(uid, isAdmin ? payload : {
-      ...payload, email: req.user?.email ?? "", userEmail: req.user?.email ?? "",
-    }, { isAdmin });
+    const saved = await upsertUserProfile(
+      targetUid,
+      isAdmin
+        ? payload
+        : {
+            ...payload,
+            id: targetUid,
+            uid: targetUid,
+            email: req.user?.email ?? "",
+            userEmail: req.user?.email ?? "",
+          },
+      { isAdmin }
+    );
     res.json({ status: "success", user: saved });
   } catch (err) {
     console.error("[SQL API] PUT /users/:uid failed:", err);
@@ -204,12 +281,15 @@ sqlDbRouter.get("/reading-sessions", requireAuth, async (req: AuthRequest, res: 
       res.status(403).json({ error: "Chỉ quản trị viên mới được xem toàn bộ phiên đọc." });
       return;
     }
-    const sessions = await listReadingSessions({
-      uid: isAdmin ? (getQueryStr(req.query.uid)) : req.user?.uid,
-      email: isAdmin ? getQueryStr(req.query.email) : req.user?.email ?? undefined,
-      cccdNumber: isAdmin ? getQueryStr(req.query.cccdNumber) : undefined,
-      all: wantAll,
-    });
+    const filters = isAdmin
+      ? {
+          uid: getQueryStr(req.query.uid),
+          email: getQueryStr(req.query.email),
+          cccdNumber: getQueryStr(req.query.cccdNumber),
+          all: wantAll,
+        }
+      : await resolveAccessibleReaderScope(req);
+    const sessions = await listReadingSessions(filters);
     res.json({ status: "success", sessions });
   } catch (err) {
     console.error("[SQL API] GET /reading-sessions failed:", err);
@@ -225,13 +305,25 @@ sqlDbRouter.post("/reading-sessions", requireAuth, async (req: AuthRequest, res:
       res.status(400).json({ error: "Thiếu dữ liệu phiên đọc." });
       return;
     }
-    if (!(await canAccessReader(req, String(payload.uid ?? payload.userId ?? "").trim()))) {
+    const targetUid = await resolveWritableReaderUid(
+      req,
+      String(payload.uid ?? payload.userId ?? "").trim()
+    );
+    if (!targetUid) {
       res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
       return;
     }
-    const saved = await saveReadingCheckpoint(req.user?.isAdmin ? payload : {
-      ...payload, userEmail: req.user?.email ?? "", reassignedByAdmin: false,
-    });
+    const saved = await saveReadingCheckpoint(
+      req.user?.isAdmin
+        ? payload
+        : {
+            ...payload,
+            uid: targetUid,
+            userId: targetUid,
+            userEmail: req.user?.email ?? "",
+            reassignedByAdmin: false,
+          }
+    );
     res.json({ status: "success", session: saved });
   } catch (err) {
     console.error("[SQL API] POST /reading-sessions failed:", err);
@@ -284,12 +376,15 @@ sqlDbRouter.get("/paper-sessions", requireAuth, async (req: AuthRequest, res: Re
       res.status(403).json({ error: "Chỉ quản trị viên mới được xem toàn bộ phiên đọc sách giấy." });
       return;
     }
-    const sessions = await listPaperSessions({
-      uid: isAdmin ? (getQueryStr(req.query.uid)) : req.user?.uid,
-      email: isAdmin ? getQueryStr(req.query.email) : req.user?.email ?? undefined,
-      cccdNumber: isAdmin ? getQueryStr(req.query.cccdNumber) : undefined,
-      all: wantAll,
-    });
+    const filters = isAdmin
+      ? {
+          uid: getQueryStr(req.query.uid),
+          email: getQueryStr(req.query.email),
+          cccdNumber: getQueryStr(req.query.cccdNumber),
+          all: wantAll,
+        }
+      : await resolveAccessibleReaderScope(req);
+    const sessions = await listPaperSessions(filters);
     res.json({ status: "success", sessions });
   } catch (err) {
     console.error("[SQL API] GET /paper-sessions failed:", err);
@@ -305,13 +400,26 @@ sqlDbRouter.post("/paper-sessions", requireAuth, async (req: AuthRequest, res: R
       res.status(400).json({ error: "Thiếu dữ liệu phiên đọc sách giấy." });
       return;
     }
-    if (!(await canAccessReader(req, String(payload.uid ?? payload.userId ?? "").trim()))) {
+    const targetUid = await resolveWritableReaderUid(
+      req,
+      String(payload.uid ?? payload.userId ?? "").trim()
+    );
+    if (!targetUid) {
       res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
       return;
     }
-    const saved = await upsertPaperSession(req.user?.isAdmin ? payload : {
-      ...payload, studentEmail: req.user?.email ?? "", reassignedByAdmin: false,
-    }, !req.user?.isAdmin);
+    const saved = await upsertPaperSession(
+      req.user?.isAdmin
+        ? payload
+        : {
+            ...payload,
+            uid: targetUid,
+            userId: targetUid,
+            studentEmail: req.user?.email ?? "",
+            reassignedByAdmin: false,
+          },
+      !req.user?.isAdmin
+    );
     if (saved.verificationPassed && Number(saved.durationMinutes) > 0) {
       await saveReadingCheckpoint({
         id: saved.id, uid: saved.uid, dateIso: saved.readingDate,
@@ -645,11 +753,12 @@ sqlDbRouter.get(
         res.status(400).json({ error: "Thiếu mã người dùng." });
         return;
       }
-      if (!(await canAccessReader(req, uid))) {
+      const targetUid = await resolveWritableReaderUid(req, uid);
+      if (!targetUid) {
         res.status(403).json({ error: "Bạn không có quyền tải tiến độ của tài khoản này." });
         return;
       }
-      const items = await listReadingProgressByUid(uid);
+      const items = await listReadingProgressByUid(targetUid);
       res.json({ status: "success", items });
     } catch (err) {
       console.error("[SQL API] GET /reading-progress/:uid failed:", err);
@@ -669,13 +778,14 @@ sqlDbRouter.put(
         res.status(400).json({ error: "Thiếu thông tin người dùng hoặc sách." });
         return;
       }
-      if (!(await canAccessReader(req, uid))) {
+      const targetUid = await resolveWritableReaderUid(req, uid);
+      if (!targetUid) {
         res.status(403).json({ error: "Bạn không có quyền lưu tiến độ của tài khoản này." });
         return;
       }
       const payload =
         req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-      const saved = await upsertReadingProgress(uid, bookId, payload);
+      const saved = await upsertReadingProgress(targetUid, bookId, payload);
       res.json({ status: "success", item: saved });
     } catch (err) {
       console.error("[SQL API] PUT /reading-progress/:uid/:bookId failed:", err);

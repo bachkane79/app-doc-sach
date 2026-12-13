@@ -6,6 +6,7 @@ import {
   MIN_STREAK_MINUTES_PER_DAY,
   minStreakMinutesForDate,
 } from '../src/utils/activeReadingTime.ts';
+import { resolveProfileStreak } from '../src/db/statsMerge.ts';
 import {
   isStreakUnbrokenAsOf,
   preserveUnbrokenStreak,
@@ -120,5 +121,90 @@ assert.equal(restartedAt20.lastReadDate, '2026-11-26');
 const backfill = apply(second10Min, 25, 10, 1500, '2026-11-23').nextStats;
 assert.equal(backfill.currentStreak, 13);
 assert.equal(backfill.lastReadDate, '2026-11-26');
+
+// Server upsertUserProfile streak floor guard: split sessions crossing 20 min today
+// must advance the streak even if client payload carries a stale incoming streak.
+function computeServerNextStreak({
+  existingStreak,
+  existingLastRead,
+  deltaDateKey,
+  dailyTotalOnDeltaDate,
+  incomingStreak,
+  incomingLastRead,
+  hasIncomingStreak = true,
+  forceExactStats = false,
+}) {
+  const isUnbroken =
+    !existingLastRead || isStreakUnbrokenAsOf(existingLastRead, deltaDateKey);
+  const effectivePreviousStreak = isUnbroken ? existingStreak : 0;
+  const effectivePreviousDate = isUnbroken ? existingLastRead : '';
+  const deltaStreakFloor =
+    !(existingLastRead && deltaDateKey < existingLastRead)
+      ? sessionStreakFloor(
+          effectivePreviousStreak,
+          effectivePreviousDate,
+          deltaDateKey,
+          deltaDateKey,
+          dailyTotalOnDeltaDate
+        )
+      : 0;
+  const canTrustIncomingStreak =
+    hasIncomingStreak && (forceExactStats || isUnbroken);
+  const baseReadingStreak =
+    canTrustIncomingStreak || forceExactStats
+      ? resolveProfileStreak({
+          previous: effectivePreviousStreak,
+          previousDate: effectivePreviousDate,
+          incoming: incomingStreak,
+          incomingDate: incomingLastRead,
+          hasIncoming: canTrustIncomingStreak,
+          forceExact: forceExactStats,
+        })
+      : existingLastRead && deltaDateKey < existingLastRead && isUnbroken
+        ? existingStreak
+        : deltaStreakFloor;
+  return forceExactStats
+    ? baseReadingStreak
+    : Math.max(baseReadingStreak, deltaStreakFloor);
+}
+
+// Split sessions (12 + 10 = 22 min) with stale incoming streak 3 advances 3 -> 4.
+assert.equal(
+  computeServerNextStreak({
+    existingStreak: 3,
+    existingLastRead: '2026-12-11',
+    deltaDateKey: '2026-12-12',
+    dailyTotalOnDeltaDate: 22,
+    incomingStreak: 3,
+    incomingLastRead: '2026-12-12',
+  }),
+  4
+);
+
+// Same split session but broken prior streak (lastReadDate = 2026-12-09) resets to 1 at 22 min.
+assert.equal(
+  computeServerNextStreak({
+    existingStreak: 5,
+    existingLastRead: '2026-12-09',
+    deltaDateKey: '2026-12-12',
+    dailyTotalOnDeltaDate: 22,
+    incomingStreak: 5,
+    incomingLastRead: '2026-12-12',
+  }),
+  1
+);
+
+// Backdated session (deltaDateKey < existingLastRead) keeps existing streak untouched.
+assert.equal(
+  computeServerNextStreak({
+    existingStreak: 4,
+    existingLastRead: '2026-12-12',
+    deltaDateKey: '2026-12-10',
+    dailyTotalOnDeltaDate: 30,
+    incomingStreak: 4,
+    incomingLastRead: '2026-12-12',
+  }),
+  4
+);
 
 console.log('Passed all 20-minute & strict 1-day break streak regression checks.');

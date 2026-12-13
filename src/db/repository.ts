@@ -325,18 +325,50 @@ export async function getUserByUid(uid: string): Promise<Record<string, unknown>
 
 export async function lookupUsers(params: {
   uid?: string;
+  uids?: string[];
   email?: string;
   cccdNumber?: string;
+  cccdNumbers?: string[];
 }): Promise<Record<string, unknown>[]> {
   try {
     const conditions = [];
     const uid = cleanStr(params.uid, 160);
+    const uidList = Array.from(
+      new Set(
+        [
+          ...(uid ? [uid] : []),
+          ...(Array.isArray(params.uids)
+            ? params.uids.map((item) => cleanStr(item, 160)).filter(Boolean)
+            : []),
+        ].filter(Boolean)
+      )
+    );
     const email = cleanStr(params.email, 200).toLowerCase();
     const cccd = cleanStr(params.cccdNumber, 40).replace(/\D/g, "");
+    const cccdList = Array.from(
+      new Set(
+        [
+          ...(cccd ? [cccd] : []),
+          ...(Array.isArray(params.cccdNumbers)
+            ? params.cccdNumbers
+                .map((item) => cleanStr(item, 40).replace(/\D/g, ""))
+                .filter(Boolean)
+            : []),
+        ].filter(Boolean)
+      )
+    );
 
-    if (uid) conditions.push(eq(users.uid, uid));
+    if (uidList.length === 1) {
+      conditions.push(eq(users.uid, uidList[0]));
+    } else if (uidList.length > 1) {
+      conditions.push(inArray(users.uid, uidList));
+    }
     if (email) conditions.push(sql`lower(${users.email}) = lower(${email})`);
-    if (cccd) conditions.push(eq(users.cccdNumber, cccd));
+    if (cccdList.length === 1) {
+      conditions.push(eq(users.cccdNumber, cccdList[0]));
+    } else if (cccdList.length > 1) {
+      conditions.push(inArray(users.cccdNumber, cccdList));
+    }
 
     if (conditions.length === 0) return [];
     const rows = await db
@@ -477,28 +509,38 @@ export async function upsertUserProfile(
         : 0;
       const effectivePreviousDate = isExistingStreakUnbroken ? existingLastRead : "";
 
-      const nextReadingStreak =
-        hasIncomingStreak || (options.isAdmin && payload.forceExactStats)
+      const deltaStreakFloor =
+        hasValidDeltaDate && !(existingLastRead && deltaDateKey < existingLastRead)
+          ? sessionStreakFloor(
+              effectivePreviousStreak,
+              effectivePreviousDate,
+              deltaDateKey,
+              deltaDateKey,
+              mergedDaily[deltaDateKey] || 0,
+              bridgedSetForProfile
+            )
+          : 0;
+      const canTrustIncomingStreak =
+        hasIncomingStreak && (options.isAdmin || isExistingStreakUnbroken);
+      const baseReadingStreak =
+        canTrustIncomingStreak || (options.isAdmin && payload.forceExactStats)
           ? resolveProfileStreak({
               previous: effectivePreviousStreak,
               previousDate: effectivePreviousDate,
               incoming: incomingStreak,
               incomingDate: incomingLastRead,
-              hasIncoming: hasIncomingStreak,
+              hasIncoming: canTrustIncomingStreak,
               forceExact: Boolean(options.isAdmin && payload.forceExactStats),
             })
           : hasValidDeltaDate
-            ? existingLastRead && deltaDateKey < existingLastRead
+            ? existingLastRead && deltaDateKey < existingLastRead && isExistingStreakUnbroken
               ? existing?.readingStreak ?? 0
-              : sessionStreakFloor(
-                  effectivePreviousStreak,
-                  effectivePreviousDate,
-                  deltaDateKey,
-                  deltaDateKey,
-                  mergedDaily[deltaDateKey] || 0,
-                  bridgedSetForProfile
-                )
+              : deltaStreakFloor
             : existing?.readingStreak ?? 0;
+      const nextReadingStreak =
+        options.isAdmin && payload.forceExactStats
+          ? baseReadingStreak
+          : Math.max(baseReadingStreak, deltaStreakFloor);
 
       const nextLongestStreak =
         options.isAdmin && payload.forceExactStats
@@ -684,8 +726,10 @@ export async function upsertUserProfile(
 
 export async function listReadingSessions(filters: {
   uid?: string;
+  uids?: string[];
   email?: string;
   cccdNumber?: string;
+  cccdNumbers?: string[];
   all?: boolean;
 }): Promise<Record<string, unknown>[]> {
   try {
@@ -697,13 +741,40 @@ export async function listReadingSessions(filters: {
       return rows.map(serializeReadingSessionRow);
     }
     const conditions = [];
-    if (filters.uid) conditions.push(eq(readingSessions.uid, cleanStr(filters.uid, 160)));
+    const uidList = Array.from(
+      new Set(
+        [
+          ...(filters.uid ? [cleanStr(filters.uid, 160)] : []),
+          ...(Array.isArray(filters.uids)
+            ? filters.uids.map((item) => cleanStr(item, 160))
+            : []),
+        ].filter(Boolean)
+      )
+    );
+    const cccdList = Array.from(
+      new Set(
+        [
+          ...(filters.cccdNumber
+            ? [cleanStr(filters.cccdNumber, 40).replace(/\D/g, "")]
+            : []),
+          ...(Array.isArray(filters.cccdNumbers)
+            ? filters.cccdNumbers.map((item) => cleanStr(item, 40).replace(/\D/g, ""))
+            : []),
+        ].filter(Boolean)
+      )
+    );
+    if (uidList.length === 1) {
+      conditions.push(eq(readingSessions.uid, uidList[0]));
+    } else if (uidList.length > 1) {
+      conditions.push(inArray(readingSessions.uid, uidList));
+    }
     if (filters.email)
       conditions.push(sql`lower(${readingSessions.userEmail}) = lower(${cleanStr(filters.email, 200)})`);
-    if (filters.cccdNumber)
-      conditions.push(
-        eq(readingSessions.cccdNumber, cleanStr(filters.cccdNumber, 40).replace(/\D/g, ""))
-      );
+    if (cccdList.length === 1) {
+      conditions.push(eq(readingSessions.cccdNumber, cccdList[0]));
+    } else if (cccdList.length > 1) {
+      conditions.push(inArray(readingSessions.cccdNumber, cccdList));
+    }
     if (conditions.length === 0) return [];
     const rows = await db
       .select()
@@ -810,8 +881,10 @@ export async function deleteReadingSession(id: string): Promise<void> {
 
 export async function listPaperSessions(filters: {
   uid?: string;
+  uids?: string[];
   email?: string;
   cccdNumber?: string;
+  cccdNumbers?: string[];
   all?: boolean;
 }): Promise<Record<string, unknown>[]> {
   try {
@@ -823,13 +896,40 @@ export async function listPaperSessions(filters: {
       return rows.map(serializePaperSessionRow);
     }
     const conditions = [];
-    if (filters.uid) conditions.push(eq(paperReadingSessions.uid, cleanStr(filters.uid, 160)));
+    const uidList = Array.from(
+      new Set(
+        [
+          ...(filters.uid ? [cleanStr(filters.uid, 160)] : []),
+          ...(Array.isArray(filters.uids)
+            ? filters.uids.map((item) => cleanStr(item, 160))
+            : []),
+        ].filter(Boolean)
+      )
+    );
+    const cccdList = Array.from(
+      new Set(
+        [
+          ...(filters.cccdNumber
+            ? [cleanStr(filters.cccdNumber, 40).replace(/\D/g, "")]
+            : []),
+          ...(Array.isArray(filters.cccdNumbers)
+            ? filters.cccdNumbers.map((item) => cleanStr(item, 40).replace(/\D/g, ""))
+            : []),
+        ].filter(Boolean)
+      )
+    );
+    if (uidList.length === 1) {
+      conditions.push(eq(paperReadingSessions.uid, uidList[0]));
+    } else if (uidList.length > 1) {
+      conditions.push(inArray(paperReadingSessions.uid, uidList));
+    }
     if (filters.email)
       conditions.push(sql`lower(${paperReadingSessions.studentEmail}) = lower(${cleanStr(filters.email, 200)})`);
-    if (filters.cccdNumber)
-      conditions.push(
-        eq(paperReadingSessions.cccdNumber, cleanStr(filters.cccdNumber, 40).replace(/\D/g, ""))
-      );
+    if (cccdList.length === 1) {
+      conditions.push(eq(paperReadingSessions.cccdNumber, cccdList[0]));
+    } else if (cccdList.length > 1) {
+      conditions.push(inArray(paperReadingSessions.cccdNumber, cccdList));
+    }
     if (conditions.length === 0) return [];
     const rows = await db
       .select()

@@ -2265,14 +2265,27 @@ function AppContent() {
   ]);
 
   // Nguyên tắc 3: Khóa chặt định danh tài khoản chuẩn duy nhất (resolveStudentDocId)
-  // Ưu tiên ID hồ sơ học sinh KHKT (khkt-cccd-<CCCD>) khớp theo Email/CCCD/UID hoặc UID đăng nhập chính thức.
+  // Chỉ dùng khkt-cccd-<CCCD> khi hồ sơ KHKT đã được duyệt; nếu đang chờ duyệt hoặc thiết bị dùng chung, ưu tiên UID đăng nhập để không bị 403.
   const canonicalAccountId = React.useMemo(() => {
+    if (user?.uid && user.role !== "guest") {
+      if (myRegistration?.status === "approved") {
+        return resolveStudentDocId({
+          uid: user.uid,
+          email: user.email || myRegistration.email || "",
+          cccdNumber: myRegistration.cccdNumber || myKhktCccd || "",
+          registrationId: myRegistration.id || myKhktRegistrationId || "",
+          studentName: myRegistration.studentName || user.name || "",
+          registrations: khktRegistrations,
+        });
+      }
+      return user.uid;
+    }
     return resolveStudentDocId({
-      uid: user?.role !== "guest" ? user?.uid : "",
-      email: user?.email || myRegistration?.email || "",
+      uid: "",
+      email: myRegistration?.email || "",
       cccdNumber: myRegistration?.cccdNumber || myKhktCccd || "",
       registrationId: myRegistration?.id || myKhktRegistrationId || "",
-      studentName: myRegistration?.studentName || user?.name || "",
+      studentName: myRegistration?.studentName || "",
       registrations: khktRegistrations,
     });
   }, [
@@ -2281,6 +2294,7 @@ function AppContent() {
     user?.email,
     user?.name,
     myRegistration?.id,
+    myRegistration?.status,
     myRegistration?.email,
     myRegistration?.cccdNumber,
     myRegistration?.studentName,
@@ -5109,14 +5123,16 @@ function AppContent() {
 
       const activeUid =
         canonicalAccountId ||
-        resolveStudentDocId({
-          uid: user?.role !== "guest" ? user?.uid : "",
-          email: resolvedEmail,
-          cccdNumber: resolvedCccd,
-          registrationId: matchedReg?.id || myKhktRegistrationId || "",
-          studentName: resolvedName,
-          registrations: khktRegistrations,
-        });
+        (user?.uid && user.role !== "guest" && matchedReg?.status !== "approved"
+          ? user.uid
+          : resolveStudentDocId({
+              uid: user?.role !== "guest" ? user?.uid : "",
+              email: resolvedEmail,
+              cccdNumber: resolvedCccd,
+              registrationId: matchedReg?.id || myKhktRegistrationId || "",
+              studentName: resolvedName,
+              registrations: khktRegistrations,
+            }));
       if (!activeUid || isPlaceholderOrGuestUid(activeUid)) {
         promptAccountIdentificationRequired();
         return;
@@ -5246,14 +5262,16 @@ function AppContent() {
 
       const activeUid =
         canonicalAccountId ||
-        resolveStudentDocId({
-          uid: user?.role !== "guest" ? user?.uid : "",
-          email: resolvedEmail,
-          cccdNumber: resolvedCccd,
-          registrationId: matchedReg?.id || myKhktRegistrationId || "",
-          studentName: resolvedName,
-          registrations: khktRegistrations,
-        });
+        (user?.uid && user.role !== "guest" && matchedReg?.status !== "approved"
+          ? user.uid
+          : resolveStudentDocId({
+              uid: user?.role !== "guest" ? user?.uid : "",
+              email: resolvedEmail,
+              cccdNumber: resolvedCccd,
+              registrationId: matchedReg?.id || myKhktRegistrationId || "",
+              studentName: resolvedName,
+              registrations: khktRegistrations,
+            }));
       if (!activeUid || isPlaceholderOrGuestUid(activeUid)) {
         const authErrMsg =
           "Chưa định danh tài khoản (Vui lòng đăng nhập hoặc nhập Email/CCCD KHKT)";
@@ -5679,7 +5697,102 @@ function AppContent() {
           }
 
           const cleanUserPayload = stripUndefined(rawUserPayload);
-          await sqlApiClient.upsertUser(activeUid, cleanUserPayload);
+          const savedUser = await sqlApiClient.upsertUser(activeUid, cleanUserPayload);
+
+          if (savedUser && typeof savedUser === "object") {
+            const serverTotalMinutes = Math.max(0, Math.round(Number(savedUser.totalMinutes) || 0));
+            const serverTotalPages = Math.max(0, Math.round(Number(savedUser.totalPages) || 0));
+            const serverStreak = Math.max(0, Math.round(Number(savedUser.readingStreak) || 0));
+            const serverLongest = Math.max(serverStreak, Math.round(Number(savedUser.longestStreak) || 0));
+            const serverLastReadDate = getVietnamDateKey(
+              String(savedUser.lastReadDate || ""),
+              ""
+            );
+            const serverDailyHistory: Record<string, number> =
+              savedUser.dailyHistory &&
+              typeof savedUser.dailyHistory === "object" &&
+              !Array.isArray(savedUser.dailyHistory)
+                ? savedUser.dailyHistory
+                : {};
+            const serverTargetDateMinutes = Math.max(
+              0,
+              Math.round(Number(serverDailyHistory[readingDate]) || 0)
+            );
+            const serverTodayMinutes = Math.max(
+              0,
+              Math.round(Number(serverDailyHistory[todayIso]) || 0)
+            );
+
+            setStats((prev) => {
+              const prevStreak = Math.max(0, Number(prev.currentStreak) || 0);
+              const prevTotal = Math.max(0, Number(prev.totalMinutes) || 0);
+              const prevPages = Math.max(0, Number(prev.totalPagesRead) || 0);
+              const prevToday = Math.max(0, Number(prev.totalMinutesToday) || 0);
+              const prevTargetDaily = Math.max(0, Number(prev.dailyHistory?.[readingDate]) || 0);
+              const prevLastRead = String(prev.lastReadDate || prev.lastSessionDate || "").trim();
+
+              if (
+                serverStreak <= prevStreak &&
+                serverTotalMinutes <= prevTotal &&
+                serverTotalPages <= prevPages &&
+                serverTodayMinutes <= prevToday &&
+                serverTargetDateMinutes <= prevTargetDaily &&
+                (!serverLastReadDate || serverLastReadDate <= prevLastRead)
+              ) {
+                return prev;
+              }
+
+              const mergedDailyHistory: Record<string, number> = {
+                ...(prev.dailyHistory || {}),
+              };
+              for (const [dKey, dMins] of Object.entries(serverDailyHistory)) {
+                const safeM = Math.max(0, Math.round(Number(dMins) || 0));
+                if (safeM > (mergedDailyHistory[dKey] || 0)) {
+                  mergedDailyHistory[dKey] = safeM;
+                }
+              }
+
+              const mergedTargetDaily = Math.max(prevTargetDaily, serverTargetDateMinutes);
+              const mergedToday = Math.max(prevToday, serverTodayMinutes);
+              const mergedStreak = Math.max(prevStreak, serverStreak);
+              const mergedLongest = Math.max(
+                Number(prev.longestStreak) || 0,
+                serverLongest,
+                mergedStreak
+              );
+              const mergedLastRead =
+                serverLastReadDate && (!prevLastRead || serverLastReadDate > prevLastRead)
+                  ? serverLastReadDate
+                  : prevLastRead;
+
+              const updatedHistory = {
+                ...(prev.readingHistoryByDate || {}),
+                [readingDate]: {
+                  minutes: mergedTargetDaily,
+                  pages: Math.max(
+                    Number(prev.readingHistoryByDate?.[readingDate]?.pages) || 0,
+                    readingDate === todayIso ? prev.totalPagesToday || 0 : 0
+                  ),
+                },
+              };
+
+              return sanitizeReadingStatsObject({
+                ...prev,
+                totalMinutes: Math.max(prevTotal, serverTotalMinutes),
+                totalMinutesRead: Math.max(prevTotal, serverTotalMinutes),
+                totalMinutesToday: mergedToday,
+                totalPagesRead: Math.max(prevPages, serverTotalPages),
+                totalPagesWeek: Math.max(prevPages, serverTotalPages),
+                currentStreak: mergedStreak,
+                streak: mergedStreak,
+                longestStreak: mergedLongest,
+                lastReadDate: mergedLastRead,
+                lastSessionDate: mergedLastRead,
+                dailyHistory: mergedDailyHistory,
+                readingHistoryByDate: updatedHistory,
+              });
+            });
+          }
 
           cloudCreditedMinutesBySessionRef.current.set(
             effectiveSessionId,
