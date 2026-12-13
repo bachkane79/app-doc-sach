@@ -24,7 +24,10 @@ import {
   replaceAllBookChapters,
   deleteBookChapterAndReorder,
 } from "../../src/db/bookCmsRepository.ts";
-import { listAllUsers as listAllSqlUsers } from "../../src/db/repository.ts";
+import {
+  listAllUsers as listAllSqlUsers,
+  listRegistrations as listSqlRegistrations,
+} from "../../src/db/repository.ts";
 import {
   saveOriginalPdfFile,
   saveCoverImage,
@@ -43,6 +46,8 @@ import {
   loadUsers,
   saveUsers,
   hashPassword,
+  bumpPasswordVersion,
+  createSessionToken,
   toPublicUser,
   isUsingDefaultPassword,
   SHARED_DEFAULT_PASSWORD,
@@ -388,6 +393,43 @@ adminRouter.get("/users", requireAdmin, asyncRoute(async (_req: AdminRequest, re
       console.warn("[AdminUsers] Không thể đọc thêm users từ Cloud SQL:", sqlErr);
     }
 
+    try {
+      const khktRegs = await listSqlRegistrations();
+      for (const reg of khktRegs) {
+        if (!reg) continue;
+        const regEmail = String(reg.email || "").trim().toLowerCase();
+        if (!regEmail.includes("@") || regEmail.endsWith("@readplus.local")) continue;
+        if (byKey.has(regEmail)) continue;
+        const regCccd = String(reg.cccdNumber || "").replace(/\D/g, "");
+        const regUid = String(
+          reg.uid || (regCccd.length >= 6 ? `khkt-cccd-${regCccd}` : reg.id) || ""
+        ).trim();
+        if (!regUid) continue;
+        const regName = String(reg.studentName || reg.name || regEmail).trim() || regEmail;
+        byKey.set(regEmail, {
+          id: regUid,
+          uid: regUid,
+          name: regName,
+          displayName: regName,
+          email: regEmail,
+          role: "reader",
+          avatar: "",
+          photoURL: "",
+          readingStreak: 1,
+          dailyReadingGoalMinutes: 20,
+          preferredTheme: "light",
+          mustChangePassword: false,
+          usesDefaultPassword: false,
+          hasLocalAuthAccount: false,
+          isBanned: false,
+          createdAt: String(reg.submittedAt || reg.createdAt || new Date().toISOString()),
+          lastLoginAt: String(reg.updatedAt || reg.submittedAt || new Date().toISOString()),
+        });
+      }
+    } catch (regErr) {
+      console.warn("[AdminUsers] Không thể đọc thêm khkt_registrations từ Cloud SQL:", regErr);
+    }
+
     const users = Array.from(byKey.values());
     const defaultPasswordCount = users.filter((u) => u.usesDefaultPassword).length;
     return res.json({ users, defaultPasswordCount });
@@ -514,30 +556,97 @@ async function findOrProvisionAuthUser(
     // Ignore SQL lookup error if local auth user is missing
   }
 
-  const sqlEmail = String(sqlMatch?.email || cleanEmail || "").trim().toLowerCase();
-  if (!sqlMatch || !sqlEmail.includes("@") || sqlEmail.endsWith("@readplus.local")) {
+  const sqlEmail = String(sqlMatch?.email || "").trim().toLowerCase();
+  if (sqlMatch) {
+    const resolvedSqlEmail = (sqlEmail || cleanEmail).trim().toLowerCase();
+    if (!resolvedSqlEmail.includes("@") || resolvedSqlEmail.endsWith("@readplus.local")) {
+      return null;
+    }
+    const now = new Date().toISOString();
+    const sqlName = String(sqlMatch.name || resolvedSqlEmail).trim() || resolvedSqlEmail;
+    const provisioned: StoredUser = {
+      id:
+        String(sqlMatch.uid || sqlMatch.id || cleanId).trim() ||
+        cleanId ||
+        `user-${Date.now()}`,
+      name: sqlName,
+      email: resolvedSqlEmail,
+      passwordHash: "",
+      passwordSalt: "",
+      role: "reader",
+      avatar:
+        String(sqlMatch.avatar || "").trim() ||
+        `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(sqlName)}&backgroundColor=e0e7ff`,
+      readingStreak: Number(sqlMatch.readingStreak) || 1,
+      dailyReadingGoalMinutes: 20,
+      preferredTheme: "sepia",
+      isBanned: false,
+      mustChangePassword: opts.defaultMustChange,
+      createdAt: String(sqlMatch.createdAt || now),
+      lastLoginAt: String(sqlMatch.updatedAt || now),
+    };
+    users.push(provisioned);
+    return provisioned;
+  }
+
+  let regMatch: Record<string, unknown> | undefined;
+  try {
+    const embeddedDigits =
+      cleanId.startsWith("khkt-cccd-") || cleanId.startsWith("khkt-reg-")
+        ? cleanId.replace(/^khkt-(?:cccd|reg)-/, "").replace(/\D/g, "")
+        : "";
+    const regs = await listSqlRegistrations();
+    regMatch = regs.find((row) => {
+      if (!row) return false;
+      const rowUid = String(row.uid || "").trim();
+      const rowId = String(row.id || "").trim();
+      const rowEmail = String(row.email || "").trim().toLowerCase();
+      const rowCccd = String(row.cccdNumber || "").replace(/\D/g, "");
+      return (
+        (cleanId && (rowUid === cleanId || rowId === cleanId)) ||
+        (embeddedDigits.length >= 6 && rowCccd === embeddedDigits) ||
+        (cleanEmail && rowEmail === cleanEmail)
+      );
+    });
+  } catch {
+    // Ignore SQL lookup error if KHKT registrations lookup fails
+  }
+
+  if (!regMatch) {
+    return null;
+  }
+
+  const regEmail = String(regMatch.email || cleanEmail || "").trim().toLowerCase();
+  if (!regEmail.includes("@") || regEmail.endsWith("@readplus.local")) {
     return null;
   }
 
   const now = new Date().toISOString();
-  const sqlName = String(sqlMatch.name || sqlEmail).trim() || sqlEmail;
+  const regCccd = String(regMatch.cccdNumber || "").replace(/\D/g, "");
+  const regName = String(regMatch.studentName || regMatch.name || regEmail).trim() || regEmail;
+  const regId =
+    String(
+      regMatch.uid ||
+        (regCccd.length >= 6 ? `khkt-cccd-${regCccd}` : regMatch.id) ||
+        cleanId
+    ).trim() ||
+    cleanId ||
+    `user-${Date.now()}`;
   const provisioned: StoredUser = {
-    id: String(sqlMatch.uid || sqlMatch.id || cleanId).trim() || cleanId || `user-${Date.now()}`,
-    name: sqlName,
-    email: sqlEmail,
+    id: regId,
+    name: regName,
+    email: regEmail,
     passwordHash: "",
     passwordSalt: "",
     role: "reader",
-    avatar:
-      String(sqlMatch.avatar || "").trim() ||
-      `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(sqlName)}&backgroundColor=e0e7ff`,
-    readingStreak: Number(sqlMatch.readingStreak) || 1,
+    avatar: `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(regName)}&backgroundColor=e0e7ff`,
+    readingStreak: 1,
     dailyReadingGoalMinutes: 20,
     preferredTheme: "sepia",
     isBanned: false,
     mustChangePassword: opts.defaultMustChange,
-    createdAt: String(sqlMatch.createdAt || now),
-    lastLoginAt: String(sqlMatch.updatedAt || now),
+    createdAt: String(regMatch.submittedAt || regMatch.createdAt || now),
+    lastLoginAt: String(regMatch.updatedAt || regMatch.submittedAt || now),
   };
   users.push(provisioned);
   return provisioned;
@@ -581,6 +690,7 @@ adminRouter.post("/users/reset-password", requireAdmin, asyncRoute(async (req: A
   user.passwordHash = hash;
   user.passwordSalt = salt;
   user.mustChangePassword = true;
+  bumpPasswordVersion(user);
   await saveUsers(users);
   return res.json({
     success: true,
@@ -590,7 +700,7 @@ adminRouter.post("/users/reset-password", requireAdmin, asyncRoute(async (req: A
   });
 }));
 
-// Change a user's password directly by Admin (supports local auth users or provisioning password for SQL-only email users).
+// Change a user's password directly by Admin (supports local auth users or provisioning password for SQL-only/KHKT email users).
 adminRouter.put("/users/:id/password", requireAdmin, asyncRoute(async (req: AdminRequest, res: Response) => {
   const targetId = String(req.params.id || "").trim();
   const { newPassword, mustChangePassword, email } = (req.body || {}) as {
@@ -636,10 +746,17 @@ adminRouter.put("/users/:id/password", requireAdmin, asyncRoute(async (req: Admi
   target.passwordHash = hash;
   target.passwordSalt = salt;
   target.mustChangePassword = Boolean(mustChangePassword);
+  bumpPasswordVersion(target);
   await saveUsers(users);
+
+  const isEditingSelf =
+    req.adminUser?.uid === target.id ||
+    (Boolean(req.adminUser?.email) &&
+      req.adminUser!.email!.toLowerCase() === target.email.toLowerCase());
 
   return res.json({
     success: true,
+    ...(isEditingSelf ? { token: createSessionToken(target) } : {}),
     user: toAdminUserView(target),
     message: `Đã đổi mật khẩu cho ${target.email} thành công.`,
   });

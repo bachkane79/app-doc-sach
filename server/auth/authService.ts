@@ -20,8 +20,15 @@ export interface StoredUser {
   preferredTheme: "light" | "dark" | "sepia";
   isBanned?: boolean;
   mustChangePassword?: boolean;
+  passwordChangedAt?: number;
   createdAt: string;
   lastLoginAt: string;
+}
+
+export function bumpPasswordVersion(user: StoredUser): number {
+  const next = Math.max(Date.now(), (Number(user.passwordChangedAt) || 0) + 1);
+  user.passwordChangedAt = next;
+  return next;
 }
 
 export interface PublicUserProfile {
@@ -97,6 +104,7 @@ export function createSessionToken(user: StoredUser): string {
     sub: user.id,
     email: user.email,
     role: user.role,
+    pwdAt: Number(user.passwordChangedAt) || 0,
     iat: Date.now(),
     exp: Date.now() + 30 * 24 * 60 * 60 * 1000, // 30 days
   };
@@ -108,7 +116,9 @@ export function createSessionToken(user: StoredUser): string {
   return `${payloadB64}.${signature}`;
 }
 
-export function verifySessionToken(token: string): { sub: string; email: string; role: UserRole } | null {
+export function verifySessionToken(
+  token: string
+): { sub: string; email: string; role: UserRole; pwdAt: number } | null {
   try {
     if (!token || !token.includes(".")) return null;
     const [payloadB64, signature] = token.split(".");
@@ -127,6 +137,7 @@ export function verifySessionToken(token: string): { sub: string; email: string;
       sub: payload.sub,
       email: payload.email,
       role: payload.role,
+      pwdAt: Number(payload.pwdAt) || 0,
     };
   } catch {
     return null;
@@ -267,7 +278,13 @@ export async function extractAuthenticatedUser(req: Request): Promise<StoredUser
         const found = users.find(
           (u) => u.id === decoded.sub || u.email.toLowerCase() === decoded.email.toLowerCase()
         );
-        if (found && !found.isBanned) return found;
+        if (found && !found.isBanned) {
+          const userPwdAt = Number(found.passwordChangedAt) || 0;
+          if (userPwdAt > 0 && decoded.pwdAt !== userPwdAt) {
+            return null;
+          }
+          return found;
+        }
       }
     }
   } catch {}
@@ -466,6 +483,7 @@ export function registerAuthRoutes(app: any): void {
     user.passwordHash = hash;
     user.passwordSalt = salt;
     user.mustChangePassword = false;
+    bumpPasswordVersion(user);
     await saveUsers(users);
     return res.json({ success: true, token: createSessionToken(user), user: toPublicUser(user) });
   }));
@@ -498,6 +516,7 @@ export function registerAuthRoutes(app: any): void {
     if (verifyPassword(newPassword,user.passwordHash,user.passwordSalt)) return res.status(400).json({success:false,error:"Mật khẩu mới phải khác mật khẩu hiện tại."});
     const {hash,salt}=hashPassword(newPassword);user.passwordHash=hash;user.passwordSalt=salt;
     user.mustChangePassword=false;
+    bumpPasswordVersion(user);
     await saveUsers(users);
     return res.json({success:true,token:createSessionToken(user),user:toPublicUser(user)});
   }));

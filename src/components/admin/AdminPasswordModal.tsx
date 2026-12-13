@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertCircle, Eye, EyeOff, KeyRound, Sparkles, X } from "lucide-react";
-import { ADMIN_EMAIL } from "../../contexts/AuthContext";
+import { ADMIN_EMAIL, STORAGE_KEY_AUTH_TOKEN } from "../../contexts/AuthContext";
+import { safeSetStorageItem } from "../../utils/safeStorage";
 
 export interface AdminPasswordTargetUser {
   id: string;
@@ -149,6 +150,9 @@ export const AdminPasswordModal: React.FC<AdminPasswordModalProps> = ({
       );
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.user) {
+        if (typeof data.token === "string" && data.token.split(".").length === 2) {
+          safeSetStorageItem(STORAGE_KEY_AUTH_TOKEN, data.token);
+        }
         const message =
           data.message || `Đã đổi mật khẩu cho ${data.user.email || target.email || target.name}.`;
         onSuccess({ message, user: data.user, action: "change" });
