@@ -139,7 +139,8 @@ import {
   GlobalReadingSessionEntry,
   PERSISTED_READERS_STORAGE_KEY,
   loadPersistedReadersState,
-  updateReaderInStateAndStorage,
+  applyDirectOverrideToProfileObject,
+  ensureStrictUniqueReadersList,
   ReaderAnalyticsProfile,
   getVietnamDateKey,
   calculateStreak,
@@ -1677,103 +1678,127 @@ function AppContent() {
 
       const explicitTotalMinutes = Math.max(0, Math.round(Number(input.totalMinutes) || 0));
       const explicitTotalPages = Math.max(0, Math.round(Number(input.totalPages) || 0));
-      const explicitStreak = Math.max(1, Math.round(Number(input.streak) || 1));
+      const explicitStreak = Math.max(0, Math.round(Number(input.streak) || 0));
 
       const selectedUserStatsKey = getUserStatsStorageKey(targetUid);
       const normTargetUid = normalizeAccountStorageId(targetUid);
+      const nowMs = Date.now();
+      const todayIso = getVietnamDateKey();
 
-      // 1. Ghi đè (Upsert) bản ghi ngày `cleanDateIso` và cập nhật trực tiếp số liệu tổng/chuỗi theo đúng yêu cầu Admin cho `targetUid`
-      const restoreRes = restoreSingleAccountDataAndStreak({
-        accountId: targetUid,
-        displayName: input.displayName,
-        className: input.className,
-        email: input.email,
-        streakDays: explicitStreak,
-        minutesToday: cleanDayMinutes,
-        pagesToday: cleanPagesForDay,
-        totalMinutesRead: explicitTotalMinutes,
-        totalPagesRead: explicitTotalPages,
-        historicalDateIso: cleanDateIso,
-        bookTitle: cleanBookTitle,
-        bookAuthor: cleanBookAuthor,
-        isDirectAdminOverride: true,
-      });
+      // 1. Chỉ cập nhật state & cache cục bộ (việc ghi Cloud SQL đã được thực hiện tuần tự & await ở AdminReadingAnalytics)
+      const shouldUpdateCurrentUserLocalCache = Boolean(
+        user?.uid && (targetUid === user.uid || normTargetUid === normalizeAccountStorageId(user.uid))
+      );
 
-      const rawRestored = (restoreRes as any)?.nextStats ?? restoreRes;
-      if (
-        !rawRestored ||
-        typeof rawRestored !== "object" ||
-        Object.keys(rawRestored).length === 0
-      ) {
-        return readersTableState;
-      }
+      let updatedReaderStats: ReadingStats | null = null;
+      if (shouldUpdateCurrentUserLocalCache) {
+        const restoreRes = restoreSingleAccountDataAndStreak({
+          accountId: targetUid,
+          displayName: input.displayName,
+          className: input.className,
+          email: input.email,
+          streakDays: explicitStreak,
+          minutesToday: cleanDayMinutes,
+          pagesToday: cleanPagesForDay,
+          totalMinutesRead: explicitTotalMinutes,
+          totalPagesRead: explicitTotalPages,
+          historicalDateIso: cleanDateIso,
+          bookTitle: cleanBookTitle,
+          bookAuthor: cleanBookAuthor,
+          isDirectAdminOverride: true,
+        });
 
-      const candidateStats = sanitizeReadingStatsObject(rawRestored);
-      const finalAdminMinutes =
-        explicitTotalMinutes > 0
-          ? explicitTotalMinutes
-          : Math.max(
-              Number(candidateStats.totalMinutes) || 0,
-              Number(candidateStats.totalMinutesRead) || 0,
-              Number(candidateStats.totalMinutesWeek) || 0
-            );
-      const finalAdminPages =
-        explicitTotalPages > 0
-          ? explicitTotalPages
-          : Math.max(Number(candidateStats.totalPagesRead) || 0, cleanPagesForDay);
-      const finalAdminStreak =
-        explicitStreak > 0
-          ? explicitStreak
-          : Math.max(1, Number(candidateStats.currentStreak) || 1);
+        const rawRestored = (restoreRes as any)?.nextStats ?? restoreRes;
+        const candidateStats =
+          rawRestored && typeof rawRestored === "object"
+            ? sanitizeReadingStatsObject(rawRestored)
+            : createEmptyReadingStats();
+        const finalAdminMinutes =
+          explicitTotalMinutes > 0
+            ? explicitTotalMinutes
+            : Math.max(
+                Number(candidateStats.totalMinutes) || 0,
+                Number(candidateStats.totalMinutesRead) || 0,
+                Number(candidateStats.totalMinutesWeek) || 0
+              );
+        const finalAdminPages =
+          explicitTotalPages > 0
+            ? explicitTotalPages
+            : Math.max(Number(candidateStats.totalPagesRead) || 0, cleanPagesForDay);
+        const finalAdminStreak = explicitStreak;
 
-      const updatedReaderStats: ReadingStats = {
-        ...candidateStats,
-        totalMinutes: finalAdminMinutes,
-        totalMinutesRead: finalAdminMinutes,
-        totalMinutesWeek: finalAdminMinutes,
-        totalPagesRead: finalAdminPages,
-        totalPagesWeek: finalAdminPages,
-        currentStreak: finalAdminStreak,
-        longestStreak: Math.max(Number(candidateStats.longestStreak) || 0, finalAdminStreak),
-        adminOverride: {
+        updatedReaderStats = {
+          ...candidateStats,
           totalMinutes: finalAdminMinutes,
-          totalPages: finalAdminPages,
+          totalMinutesRead: finalAdminMinutes,
+          totalMinutesWeek: finalAdminMinutes,
+          totalPagesRead: finalAdminPages,
+          totalPagesWeek: finalAdminPages,
+          currentStreak: finalAdminStreak,
           streak: finalAdminStreak,
-          baseDate: cleanDateIso,
-          updatedAt: Date.now(),
-        },
-      };
-      const serializedStats = JSON.stringify(updatedReaderStats);
+          longestStreak: Math.max(Number(candidateStats.longestStreak) || 0, finalAdminStreak),
+          lastReadDate:
+            finalAdminStreak > 0
+              ? [String(candidateStats.lastReadDate || ""), cleanDateIso, todayIso]
+                  .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+                  .sort()
+                  .pop() || todayIso
+              : String(candidateStats.lastReadDate || ""),
+          ...(finalAdminStreak > 0
+            ? {
+                manualStreakBase: {
+                  streak: finalAdminStreak,
+                  baseDate: todayIso,
+                  updatedAt: nowMs,
+                },
+              }
+            : { manualStreakBase: undefined }),
+          adminOverride: {
+            totalMinutes: finalAdminMinutes,
+            totalPages: finalAdminPages,
+            streak: finalAdminStreak,
+            baseDate: finalAdminStreak > 0 ? todayIso : cleanDateIso,
+            updatedAt: nowMs,
+          },
+        };
+        const serializedStats = JSON.stringify(updatedReaderStats);
 
-      safeSetLocalStorage(selectedUserStatsKey, serializedStats);
-      safeSetLocalStorage(`readplus_stats_${targetUid}`, serializedStats);
-      safeSetLocalStorage(`${STORAGE_KEY_STATS}_${targetUid}`, serializedStats);
-      if (normTargetUid && normTargetUid !== "guest") {
-        safeSetLocalStorage(`${STORAGE_KEY_STATS}_${normTargetUid}`, serializedStats);
-      }
+        safeSetLocalStorage(selectedUserStatsKey, serializedStats);
+        safeSetLocalStorage(`readplus_stats_${targetUid}`, serializedStats);
+        safeSetLocalStorage(`${STORAGE_KEY_STATS}_${targetUid}`, serializedStats);
+        if (normTargetUid && normTargetUid !== "guest") {
+          safeSetLocalStorage(`${STORAGE_KEY_STATS}_${normTargetUid}`, serializedStats);
+        }
 
-      // Chỉ cập nhật state `stats` hiện tại trên giao diện nếu tài khoản đang đăng nhập chính là `targetUid`
-      if (user?.uid && targetUid === user.uid) {
         setStats(updatedReaderStats);
       }
 
-      // 2. Cập nhật mảng state của bảng thống kê và đồng bộ trực tiếp lên Firestore `users/{targetUid}`
+      // 2. Cập nhật thuần trên RAM cho mảng state của bảng thống kê (không gọi ghi mạng trùng lặp)
       const latestReaders = loadPersistedReadersState();
-      const sourceReaders =
-        latestReaders.length > 0 ? latestReaders : readersTableState;
-      const { nextReaders } = updateReaderInStateAndStorage(sourceReaders, {
-        uid: targetUid,
-        totalMinutes: finalAdminMinutes,
-        totalPages: finalAdminPages,
-        streak: finalAdminStreak,
-        historicalDateIso: cleanDateIso,
-        dayMinutes: cleanDayMinutes,
-        bookTitle: cleanBookTitle,
-        bookAuthor: cleanBookAuthor,
-        isDirectAdminOverride: true,
+      const sourceReaders = ensureStrictUniqueReadersList(
+        latestReaders.length > 0 ? latestReaders : readersTableState
+      );
+      const nextReaders = sourceReaders.map((r) => {
+        if (r.uid !== targetUid) return r;
+        return applyDirectOverrideToProfileObject(
+          r,
+          {
+            uid: targetUid,
+            targetName: input.displayName || r.name,
+            totalMinutes: explicitTotalMinutes,
+            totalPages: explicitTotalPages,
+            streak: explicitStreak,
+            minutesToday: cleanDayMinutes,
+            historicalDateIso: cleanDateIso,
+            bookTitle: cleanBookTitle,
+            bookAuthor: cleanBookAuthor,
+            updatedAt: new Date(nowMs).toISOString(),
+            updatedAtMs: nowMs,
+            isDirectAdminOverride: true,
+          },
+          true
+        );
       });
-
-      // KHÔNG lưu danh sách thống kê toàn hệ thống (`readers`) vào localStorage để chống tràn 5MB quota
 
       // 3. Kích hoạt re-render bảng thống kê ngay lập tức
       setReadersTableState(nextReaders);
@@ -3467,13 +3492,23 @@ function AppContent() {
           }
         }
 
-        const cloudStatsRaw =
+        const parsedJsonStats =
           typeof data.readingStatsJson === "string"
             ? safeParseJson<Partial<ReadingStats> | null>(
                 data.readingStatsJson,
                 null,
                 (v) => typeof v === "object" && v !== null && !Array.isArray(v)
               )
+            : null;
+        const objectStats =
+          data.readingStats &&
+          typeof data.readingStats === "object" &&
+          !Array.isArray(data.readingStats)
+            ? (data.readingStats as Partial<ReadingStats>)
+            : null;
+        const cloudStatsRaw =
+          parsedJsonStats || objectStats
+            ? { ...(parsedJsonStats || {}), ...(objectStats || {}) }
             : null;
 
         if (cloudStatsRaw) {
@@ -3861,16 +3896,22 @@ function AppContent() {
         qualifiedSortedDates[qualifiedSortedDates.length - 1] || "";
 
       const bridgedDatesArr = Array.from(mergedBridgedOutageDates).sort();
-      const savedBaseLastReadDate = String(
-        baseCloudStatsRaw.lastReadDate || baseCloudStatsRaw.lastSessionDate || ""
-      ).trim();
+      const savedBaseLastReadDate = getVietnamDateKey(
+        String(baseCloudStatsRaw.lastReadDate || baseCloudStatsRaw.lastSessionDate || "").trim(),
+        ""
+      );
+      const bestLastReadDate =
+        [latestQualifiedDate, latestReadDate, savedBaseLastReadDate]
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+          .sort()
+          .pop() || "";
 
       const finalCloudStreak = calculateStreak({
         activeDateKeys: activeHistoryDates,
         dailyHistory: mergedDailyHistory,
         bridgedOutageDates: bridgedDatesArr,
         todayKey: todayStr,
-        lastReadDate: savedBaseLastReadDate || latestQualifiedDate || null,
+        lastReadDate: bestLastReadDate || null,
         adminOverride: newestAdminOverride,
         manualStreakBase: newestManualStreakBase,
         fallbackStreak: Math.max(
@@ -3893,8 +3934,7 @@ function AppContent() {
         Math.max(cloudMinutesToday, calendarCloudWeekMinutes, maxWeekMinutesFromDoc)
       );
       const resolvedCloudLastReadDate =
-        latestQualifiedDate ||
-        savedBaseLastReadDate ||
+        bestLastReadDate ||
         (cloudMinutesToday >= minStreakMinutesForDate(todayStr) ? todayStr : "");
 
       const cleanCloudStats = sanitizeReadingStatsObject({

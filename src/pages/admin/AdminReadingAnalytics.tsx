@@ -17,7 +17,7 @@ import {
   deleteAdminStudentReadingSession,
   deleteAdminStudentBookHistory,
   sanitizeSessionPages,
-  updateReaderInStateAndStorage,
+  persistAdminSingleAccountRestore,
   scanAndRecoverHistoricalDataFromFirestore,
   buildSystemReadingChartSeries,
   getVietnamDateKey,
@@ -44,7 +44,6 @@ import {
 } from '../../components/admin/AdminPasswordModal';
 import type { ForensicCommitResult } from '../../utils/forensicRecovery';
 import {
-  restoreSingleAccountDataAndStreak,
   exportFullLocalStorageBackupJson,
   importFullLocalStorageBackupJson,
 } from '../../utils/readingTimerStorage';
@@ -540,7 +539,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     return readers.filter((r) => r.role !== 'admin');
   }, [readers]);
 
-  const handleAdminSingleAccountRestore = (e: React.FormEvent) => {
+  const handleAdminSingleAccountRestore = async (e: React.FormEvent) => {
     e.preventDefault();
     const selectedUserId = adminRestoreUid.trim();
     // 1. Bắt buộc phải chọn đúng 1 học sinh cụ thể và khóa chống bấm đúp
@@ -550,6 +549,8 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     if (!targetReader) return;
 
     setIsSavingRestore(true);
+    setAnalyticsError(null);
+    setCleanSuccessBanner(null);
     try {
       const targetName = targetReader.name || 'Độc giả READ+';
       const targetClass = targetReader.className || '';
@@ -568,8 +569,8 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
       const directTotalPages = Math.max(0, Math.round(Number(adminRestoreTotalPages) || 0));
       const directStreak = Math.max(0, Math.round(Number(adminRestoreStreak) || 0));
 
-      // 2. Cơ chế GHI ĐÈ (Upsert) đúng 1 học sinh được chọn (selectedUserId) & áp dụng trực tiếp các thông số Admin đã sửa
-      const { nextReaders, updatedReader } = updateReaderInStateAndStorage(readers, {
+      // 2. Lưu tuần tự & await lên Cloud SQL cho đúng 1 học sinh được chọn (selectedUserId)
+      const { nextReaders, updatedReader } = await persistAdminSingleAccountRestore(readers, {
         uid: selectedUserId,
         historicalDateIso: cleanDateIso,
         dayMinutes: cleanDayMinutes,
@@ -581,15 +582,11 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
         isDirectAdminOverride: true,
       });
 
-      const finalTotalMinutes = updatedReader
-        ? updatedReader.totalMinutes
-        : Math.max(directTotalMinutes, cleanDayMinutes);
-      const finalTotalPages = updatedReader
-        ? updatedReader.totalPages
-        : Math.max(directTotalPages, Math.round(cleanDayMinutes * 0.8));
-      const finalStreak = updatedReader ? updatedReader.currentStreak : directStreak;
+      const finalTotalMinutes = updatedReader.totalMinutes;
+      const finalTotalPages = updatedReader.totalPages;
+      const finalStreak = updatedReader.currentStreak;
 
-      // 3. Đồng bộ với App.tsx, Firestore (TẤT CẢ các document `users` thuộc về học sinh này: khkt-cccd-..., khkt-reg-... và firebaseAuthUid)
+      // 3. Đồng bộ state cục bộ ở App.tsx (không bắn request mạng trùng lặp)
       if (onRestoreData) {
         onRestoreData({
           uid: selectedUserId,
@@ -604,25 +601,9 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
           bookTitle: cleanBookTitle,
           bookAuthor: cleanBookAuthor,
         });
-      } else {
-        restoreSingleAccountDataAndStreak({
-          accountId: selectedUserId,
-          displayName: targetName,
-          className: targetClass,
-          email: targetEmail,
-          streakDays: finalStreak,
-          minutesToday: cleanDayMinutes,
-          pagesToday: cleanDayMinutes > 0 ? Math.max(1, Math.round(cleanDayMinutes * 0.8)) : 0,
-          totalMinutesRead: finalTotalMinutes,
-          totalPagesRead: finalTotalPages,
-          historicalDateIso: cleanDateIso,
-          bookTitle: cleanBookTitle,
-          bookAuthor: cleanBookAuthor,
-          isDirectAdminOverride: true,
-        });
       }
 
-      // 4. Cập nhật lại state hiển thị ngay lập tức trên giao diện mà không cần F5
+      // 4. Cập nhật state hiển thị ngay lập tức trên UI rồi tải lại từ Cloud SQL để kiểm chứng
       setAdminRestoreTotalMinutes(finalTotalMinutes);
       setAdminRestoreTotalPages(finalTotalPages);
       setAdminRestoreStreak(finalStreak);
@@ -648,18 +629,23 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
             }
           : prev
       );
-      if (updatedReader && selectedProfile?.uid === selectedUserId) {
+      if (selectedProfile?.uid === selectedUserId) {
         setSelectedProfile(updatedReader);
       }
 
+      await loadSystemAnalytics(true);
       setLastUpdatedLabel(new Date().toLocaleTimeString('vi-VN'));
       setCleanSuccessBanner(
-        `Đã cập nhật cho ${targetName}: ${finalTotalMinutes} phút, ${finalTotalPages} trang, chuỗi ${finalStreak} ngày${
+        `Đã lưu & khôi phục thành công cho ${targetName}: ${finalTotalMinutes} phút, ${finalTotalPages} trang, chuỗi ${finalStreak} ngày${
           cleanDayMinutes > 0
             ? ` (Đã ghi đè ngày ${cleanDateIso}: ${cleanDayMinutes} phút — ${cleanBookTitle})`
             : ''
         }!`
       );
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Lỗi kết nối hoặc máy chủ từ chối ghi dữ liệu.';
+      setAnalyticsError(`Không thể lưu khôi phục lên máy chủ: ${errMsg}`);
     } finally {
       setIsSavingRestore(false);
     }

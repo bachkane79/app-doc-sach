@@ -127,25 +127,38 @@ assert.equal(backfill.lastReadDate, '2026-11-26');
 function computeServerNextStreak({
   existingStreak,
   existingLastRead,
+  existingManualBase = null,
   deltaDateKey,
   dailyTotalOnDeltaDate,
   incomingStreak,
   incomingLastRead,
   hasIncomingStreak = true,
   forceExactStats = false,
+  bridgedDates = new Set(),
 }) {
+  const existingAnchorDate = [existingLastRead || '', existingManualBase?.baseDate || '']
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort()
+    .pop() || '';
   const isUnbroken =
-    !existingLastRead || isStreakUnbrokenAsOf(existingLastRead, deltaDateKey);
-  const effectivePreviousStreak = isUnbroken ? existingStreak : 0;
-  const effectivePreviousDate = isUnbroken ? existingLastRead : '';
+    !existingAnchorDate || isStreakUnbrokenAsOf(existingAnchorDate, deltaDateKey, bridgedDates);
+  const basePrevStreak = Math.max(
+    existingStreak,
+    existingManualBase && existingManualBase.baseDate <= deltaDateKey
+      ? existingManualBase.streak
+      : 0
+  );
+  const effectivePreviousStreak = isUnbroken ? basePrevStreak : 0;
+  const effectivePreviousDate = isUnbroken ? existingAnchorDate : '';
   const deltaStreakFloor =
-    !(existingLastRead && deltaDateKey < existingLastRead)
+    !(existingAnchorDate && deltaDateKey < existingAnchorDate)
       ? sessionStreakFloor(
           effectivePreviousStreak,
           effectivePreviousDate,
           deltaDateKey,
           deltaDateKey,
-          dailyTotalOnDeltaDate
+          dailyTotalOnDeltaDate,
+          bridgedDates
         )
       : 0;
   const canTrustIncomingStreak =
@@ -160,8 +173,8 @@ function computeServerNextStreak({
           hasIncoming: canTrustIncomingStreak,
           forceExact: forceExactStats,
         })
-      : existingLastRead && deltaDateKey < existingLastRead && isUnbroken
-        ? existingStreak
+      : existingAnchorDate && deltaDateKey < existingAnchorDate && isUnbroken
+        ? basePrevStreak
         : deltaStreakFloor;
   return forceExactStats
     ? baseReadingStreak
@@ -206,5 +219,106 @@ assert.equal(
   }),
   4
 );
+
+// Admin-locked manualStreakBase survives older existingLastRead when unbroken, and breaks when skipped.
+assert.equal(
+  computeServerNextStreak({
+    existingStreak: 7,
+    existingLastRead: '2026-12-08',
+    existingManualBase: { streak: 7, baseDate: '2026-12-12' },
+    deltaDateKey: '2026-12-13',
+    dailyTotalOnDeltaDate: 22,
+    incomingStreak: 7,
+    incomingLastRead: '2026-12-13',
+  }),
+  8
+);
+assert.equal(
+  computeServerNextStreak({
+    existingStreak: 7,
+    existingLastRead: '2026-12-08',
+    existingManualBase: { streak: 7, baseDate: '2026-12-11' },
+    deltaDateKey: '2026-12-13',
+    dailyTotalOnDeltaDate: 22,
+    incomingStreak: 7,
+    incomingLastRead: '2026-12-13',
+  }),
+  1
+);
+
+// Real calculateStreak from src/utils/readingAnalytics.ts: manualStreakBase & bridgedOutageDates continuity.
+const analyticsSrc = readFileSync(new URL('../src/utils/readingAnalytics.ts', import.meta.url), 'utf8');
+const streakCalcSrc = analyticsSrc
+  .slice(
+    analyticsSrc.indexOf('export function normalizeManualStreakBase('),
+    analyticsSrc.indexOf('export function toLocalDateIso(')
+  )
+  .replaceAll('export function ', 'function ');
+const calcCtx = vm.createContext({
+  MIN_STREAK_MINUTES_PER_DAY,
+  STREAK_20_MIN_EFFECTIVE_DATE: '2026-12-06',
+  minStreakMinutesForDate,
+  isStreakUnbrokenAsOf,
+  shiftVietnamDateKey,
+  getVietnamDateKey: (raw, fallback = '2026-12-13') => {
+    if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) return raw.trim();
+    return fallback;
+  },
+});
+vm.runInContext(stripTypeScriptTypes(streakCalcSrc), calcCtx);
+const restoredLock = { streak: 7, baseDate: '2026-12-12', updatedAt: 1000 };
+assert.equal(calcCtx.calculateStreak({ dailyHistory: {}, todayKey: '2026-12-12', manualStreakBase: restoredLock }), 7);
+assert.equal(calcCtx.calculateStreak({ dailyHistory: {}, todayKey: '2026-12-13', manualStreakBase: restoredLock }), 7);
+assert.equal(calcCtx.calculateStreak({ dailyHistory: { '2026-12-13': 20 }, todayKey: '2026-12-13', manualStreakBase: restoredLock }), 8);
+assert.equal(calcCtx.calculateStreak({ dailyHistory: { '2026-12-13': 10 }, todayKey: '2026-12-14', manualStreakBase: restoredLock }), 0);
+assert.equal(
+  calcCtx.calculateStreak({
+    dailyHistory: { '2026-12-10': 25, '2026-12-12': 25 },
+    bridgedOutageDates: ['2026-12-11'],
+    todayKey: '2026-12-13',
+  }),
+  2
+);
+
+// Real serializeUserRow from src/db/repository.ts strips stale rawPayload.readingStatsJson and emits authoritative SQL state.
+const repoSrc = readFileSync(new URL('../src/db/repository.ts', import.meta.url), 'utf8');
+const serializeSrc = repoSrc
+  .slice(
+    repoSrc.indexOf('export function serializeUserRow('),
+    repoSrc.indexOf('export function serializeReadingSessionRow(')
+  )
+  .replace('export function serializeUserRow(', 'function serializeUserRow(');
+const repoCtx = vm.createContext({ sanitizeDailyHistory: (x) => (x && typeof x === 'object' ? x : {}) });
+vm.runInContext(stripTypeScriptTypes(serializeSrc), repoCtx);
+const serializedRow = repoCtx.serializeUserRow({
+  uid: 'khkt-cccd-012345678901',
+  name: 'Doc Gia Test',
+  email: 'test@example.com',
+  cccdNumber: '012345678901',
+  className: '8A',
+  school: 'THCS',
+  role: 'reader',
+  totalMinutes: 180,
+  totalPages: 144,
+  readingStreak: 7,
+  longestStreak: 7,
+  lastReadDate: '2026-12-13',
+  dailyHistory: { '2026-12-13': 30 },
+  manualStreakBase: { streak: 7, baseDate: '2026-12-13', updatedAt: 2000 },
+  adminOverride: { totalMinutes: 180, streak: 7, updatedAt: 2000 },
+  bridgedOutageDates: ['2026-12-11'],
+  readingStats: { totalMinutes: 180, currentStreak: 7, manualStreakBase: { streak: 99, baseDate: '2020-01-01' } },
+  deviceRescueMeta: null,
+  mergedIntoUid: '',
+  rawPayload: { readingStatsJson: JSON.stringify({ totalMinutes: 0, currentStreak: 0, lastReadDate: '2020-01-01' }) },
+  createdAt: new Date('2026-12-01T00:00:00Z'),
+  updatedAt: new Date('2026-12-13T00:00:00Z'),
+});
+const reparsedJson = JSON.parse(serializedRow.readingStatsJson);
+assert.equal(reparsedJson.totalMinutes, 180);
+assert.equal(reparsedJson.currentStreak, 7);
+assert.equal(reparsedJson.lastReadDate, '2026-12-13');
+assert.equal(reparsedJson.manualStreakBase.streak, 7);
+assert.deepEqual(reparsedJson.bridgedOutageDates, ['2026-12-11']);
 
 console.log('Passed all 20-minute & strict 1-day break streak regression checks.');

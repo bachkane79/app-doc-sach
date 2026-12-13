@@ -100,6 +100,7 @@ export function serializeUserRow(row: typeof users.$inferSelect): Record<string,
     string,
     unknown
   >;
+  const { readingStatsJson: _staleReadingStatsJson, ...safeRaw } = raw;
   const dailyHistory =
     row.dailyHistory && Object.keys(row.dailyHistory).length > 0
       ? row.dailyHistory
@@ -109,6 +110,15 @@ export function serializeUserRow(row: typeof users.$inferSelect): Record<string,
     row.readingStats && typeof row.readingStats === "object"
       ? { ...(row.readingStats as Record<string, unknown>) }
       : {};
+  if (!row.manualStreakBase) {
+    delete existingReadingStats.manualStreakBase;
+  }
+  if (!row.adminOverride) {
+    delete existingReadingStats.adminOverride;
+  }
+  if (!row.bridgedOutageDates || row.bridgedOutageDates.length === 0) {
+    delete existingReadingStats.bridgedOutageDates;
+  }
 
   const readingStats: Record<string, unknown> = {
     ...existingReadingStats,
@@ -123,6 +133,7 @@ export function serializeUserRow(row: typeof users.$inferSelect): Record<string,
     lastReadDate: row.lastReadDate || "",
     dailyHistory,
     ...(row.manualStreakBase ? { manualStreakBase: row.manualStreakBase } : {}),
+    ...(row.adminOverride ? { adminOverride: row.adminOverride } : {}),
     ...(row.bridgedOutageDates && row.bridgedOutageDates.length > 0
       ? { bridgedOutageDates: row.bridgedOutageDates }
       : {}),
@@ -130,15 +141,15 @@ export function serializeUserRow(row: typeof users.$inferSelect): Record<string,
   };
 
   return {
-    ...raw,
+    ...safeRaw,
     id: row.uid,
     uid: row.uid,
-    name: row.name || (raw.name as string) || "",
-    displayName: row.name || (raw.displayName as string) || "",
-    email: row.email || (raw.email as string) || "",
-    cccdNumber: row.cccdNumber || (raw.cccdNumber as string) || "",
-    className: row.className || (raw.className as string) || "",
-    school: row.school || (raw.school as string) || "",
+    name: row.name || (safeRaw.name as string) || "",
+    displayName: row.name || (safeRaw.displayName as string) || "",
+    email: row.email || (safeRaw.email as string) || "",
+    cccdNumber: row.cccdNumber || (safeRaw.cccdNumber as string) || "",
+    className: row.className || (safeRaw.className as string) || "",
+    school: row.school || (safeRaw.school as string) || "",
     role: row.role || "reader",
     totalMinutes: row.totalMinutes,
     totalPages: row.totalPages,
@@ -151,6 +162,7 @@ export function serializeUserRow(row: typeof users.$inferSelect): Record<string,
     bridgedOutageDates: row.bridgedOutageDates ?? [],
     deviceRescueMeta: row.deviceRescueMeta ?? null,
     readingStats,
+    readingStatsJson: JSON.stringify(readingStats),
     mergedIntoUid: row.mergedIntoUid || "",
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -397,10 +409,20 @@ export async function upsertUserProfile(
       const existingRows = await tx.select().from(users).where(eq(users.uid, uid)).limit(1);
       const existing = existingRows[0];
 
-      const incomingStats =
-        payload.readingStats && typeof payload.readingStats === "object"
+      let incomingStats: Record<string, unknown> =
+        payload.readingStats && typeof payload.readingStats === "object" && !Array.isArray(payload.readingStats)
           ? (payload.readingStats as Record<string, unknown>)
           : {};
+      if (Object.keys(incomingStats).length === 0 && typeof payload.readingStatsJson === "string") {
+        try {
+          const parsedStats = JSON.parse(payload.readingStatsJson);
+          if (parsedStats && typeof parsedStats === "object" && !Array.isArray(parsedStats)) {
+            incomingStats = parsedStats as Record<string, unknown>;
+          }
+        } catch {
+          // Ignore malformed incomingStats JSON
+        }
+      }
 
       const incomingDaily = sanitizeDailyHistory(
         payload.dailyHistory ?? incomingStats.dailyHistory
@@ -498,19 +520,29 @@ export async function upsertUserProfile(
         incomingStats.readingStreak, incomingStats.currentStreak, incomingStats.streak,
       ].some((value) => value !== undefined && value !== null);
       const existingLastRead = existing?.lastReadDate || "";
+      const existingManualBase = sanitizeManualStreakBase(existing?.manualStreakBase);
+      const existingAnchorDate =
+        [existingLastRead, existingManualBase?.baseDate || ""]
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+          .sort()
+          .pop() || "";
       const hasValidDeltaDate = /^\d{4}-\d{2}-\d{2}$/.test(deltaDateKey);
       const bridgedSetForProfile = new Set(nextBridged);
       const isExistingStreakUnbroken =
         !hasValidDeltaDate ||
-        !existingLastRead ||
-        isStreakUnbrokenAsOf(existingLastRead, deltaDateKey, bridgedSetForProfile);
-      const effectivePreviousStreak = isExistingStreakUnbroken
-        ? existing?.readingStreak ?? 0
-        : 0;
-      const effectivePreviousDate = isExistingStreakUnbroken ? existingLastRead : "";
+        !existingAnchorDate ||
+        isStreakUnbrokenAsOf(existingAnchorDate, deltaDateKey, bridgedSetForProfile);
+      const basePrevStreak = Math.max(
+        existing?.readingStreak ?? 0,
+        existingManualBase && (!hasValidDeltaDate || existingManualBase.baseDate <= deltaDateKey)
+          ? existingManualBase.streak
+          : 0
+      );
+      const effectivePreviousStreak = isExistingStreakUnbroken ? basePrevStreak : 0;
+      const effectivePreviousDate = isExistingStreakUnbroken ? existingAnchorDate : "";
 
       const deltaStreakFloor =
-        hasValidDeltaDate && !(existingLastRead && deltaDateKey < existingLastRead)
+        hasValidDeltaDate && !(existingAnchorDate && deltaDateKey < existingAnchorDate)
           ? sessionStreakFloor(
               effectivePreviousStreak,
               effectivePreviousDate,
@@ -533,8 +565,8 @@ export async function upsertUserProfile(
               forceExact: Boolean(options.isAdmin && payload.forceExactStats),
             })
           : hasValidDeltaDate
-            ? existingLastRead && deltaDateKey < existingLastRead && isExistingStreakUnbroken
-              ? existing?.readingStreak ?? 0
+            ? existingAnchorDate && deltaDateKey < existingAnchorDate && isExistingStreakUnbroken
+              ? basePrevStreak
               : deltaStreakFloor
             : existing?.readingStreak ?? 0;
       const nextReadingStreak =
@@ -546,27 +578,6 @@ export async function upsertUserProfile(
         options.isAdmin && payload.forceExactStats
           ? Math.max(incomingLongest, nextReadingStreak)
           : Math.max(existing?.longestStreak ?? 0, incomingLongest, nextReadingStreak);
-
-      const qualifiedHistoryDates = Object.keys(mergedDaily)
-        .filter((d) => (Number(mergedDaily[d]) || 0) >= minStreakMinutesForDate(d))
-        .sort();
-      const latestQualifiedHistoryDate =
-        qualifiedHistoryDates[qualifiedHistoryDates.length - 1] || "";
-      const qualifiedDateForDelta =
-        /^\d{4}-\d{2}-\d{2}$/.test(deltaDateKey) &&
-        (mergedDaily[deltaDateKey] || 0) >= minStreakMinutesForDate(deltaDateKey)
-          ? deltaDateKey
-          : "";
-      const candidateDates = [
-        existing?.lastReadDate || "",
-        hasIncomingStreak || options.isAdmin ? incomingLastRead : "",
-        latestQualifiedHistoryDate,
-        qualifiedDateForDelta,
-      ].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
-      const nextLastReadDate =
-        options.isAdmin && payload.forceExactStats
-          ? incomingLastRead || latestQualifiedHistoryDate
-          : candidateDates.sort().pop() || "";
 
       // manualStreakBase: only Admin can explicitly overwrite/clear; students preserve existing lock
       let nextManualStreakBase = existing?.manualStreakBase ?? null;
@@ -586,6 +597,30 @@ export async function upsertUserProfile(
             ? (payload.adminOverride as Record<string, unknown>)
             : null;
       }
+
+      const qualifiedHistoryDates = Object.keys(mergedDaily)
+        .filter((d) => (Number(mergedDaily[d]) || 0) >= minStreakMinutesForDate(d))
+        .sort();
+      const latestQualifiedHistoryDate =
+        qualifiedHistoryDates[qualifiedHistoryDates.length - 1] || "";
+      const qualifiedDateForDelta =
+        /^\d{4}-\d{2}-\d{2}$/.test(deltaDateKey) &&
+        (mergedDaily[deltaDateKey] || 0) >= minStreakMinutesForDate(deltaDateKey)
+          ? deltaDateKey
+          : "";
+      const candidateDates = [
+        existingAnchorDate,
+        hasIncomingStreak || options.isAdmin ? incomingLastRead : "",
+        latestQualifiedHistoryDate,
+        qualifiedDateForDelta,
+      ].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+      const nextLastReadDate =
+        options.isAdmin && payload.forceExactStats
+          ? incomingLastRead ||
+            (nextReadingStreak > 0
+              ? nextManualStreakBase?.baseDate || latestQualifiedHistoryDate
+              : latestQualifiedHistoryDate)
+          : candidateDates.sort().pop() || "";
 
       // role: non-admin can NEVER elevate to admin
       let nextRole = existing?.role || "reader";
@@ -629,6 +664,7 @@ export async function upsertUserProfile(
       delete safePayloadCopy.sessionTotalPages;
       delete safePayloadCopy.forceExactStats;
       delete safePayloadCopy.replaceDailyHistory;
+      delete safePayloadCopy.readingStatsJson;
       if (!options.isAdmin) {
         delete safePayloadCopy.adminOverride;
         delete safePayloadCopy.manualStreakBase;
@@ -637,8 +673,17 @@ export async function upsertUserProfile(
 
       const prevReadingStats =
         existing?.readingStats && typeof existing.readingStats === "object"
-          ? existing.readingStats
+          ? { ...(existing.readingStats as Record<string, unknown>) }
           : {};
+      if (!nextManualStreakBase) {
+        delete prevReadingStats.manualStreakBase;
+      }
+      if (!nextAdminOverride) {
+        delete prevReadingStats.adminOverride;
+      }
+      if (nextBridged.length === 0) {
+        delete prevReadingStats.bridgedOutageDates;
+      }
       const nextReadingStats: Record<string, unknown> = {
         ...prevReadingStats,
         ...incomingStats,
@@ -653,6 +698,7 @@ export async function upsertUserProfile(
         lastReadDate: nextLastReadDate,
         dailyHistory: mergedDaily,
         ...(nextManualStreakBase ? { manualStreakBase: nextManualStreakBase } : {}),
+        ...(nextAdminOverride ? { adminOverride: nextAdminOverride } : {}),
         ...(nextBridged.length > 0 ? { bridgedOutageDates: nextBridged } : {}),
         ...(nextDeviceRescueMeta ? { deviceRescueMeta: nextDeviceRescueMeta } : {}),
       };
@@ -1693,24 +1739,11 @@ export async function commitForensicRecoveryTransaction(params: {
 
         const prevStats =
           existing?.readingStats && typeof existing.readingStats === "object"
-            ? existing.readingStats
+            ? { ...(existing.readingStats as Record<string, unknown>) }
             : {};
-
-        const nextStats: Record<string, unknown> = {
-          ...prevStats,
-          totalMinutes: nextMinutes,
-          totalMinutesRead: nextMinutes,
-          totalPages: nextPages,
-          totalPagesRead: nextPages,
-          readingStreak: nextStreak,
-          currentStreak: nextStreak,
-          streak: nextStreak,
-          longestStreak: nextLongest,
-          lastReadDate: nextLastRead,
-          dailyHistory: cleanDaily,
-          bridgedOutageDates: cleanBridged,
-          ...(cleanBase ? { manualStreakBase: cleanBase } : {}),
-        };
+        if (!cleanBase) {
+          delete prevStats.manualStreakBase;
+        }
 
         const overrideObj =
           item.adminOverride && typeof item.adminOverride === "object"
@@ -1733,6 +1766,29 @@ export async function commitForensicRecoveryTransaction(params: {
                 note: cleanBase?.reason || "Khôi phục & đối soát bởi Admin",
               };
 
+        const nextStats: Record<string, unknown> = {
+          ...prevStats,
+          totalMinutes: nextMinutes,
+          totalMinutesRead: nextMinutes,
+          totalPages: nextPages,
+          totalPagesRead: nextPages,
+          readingStreak: nextStreak,
+          currentStreak: nextStreak,
+          streak: nextStreak,
+          longestStreak: nextLongest,
+          lastReadDate: nextLastRead,
+          dailyHistory: cleanDaily,
+          bridgedOutageDates: cleanBridged,
+          adminOverride: overrideObj,
+          ...(cleanBase ? { manualStreakBase: cleanBase } : {}),
+        };
+
+        const existingRaw =
+          existing?.rawPayload && typeof existing.rawPayload === "object"
+            ? { ...(existing.rawPayload as Record<string, unknown>) }
+            : {};
+        delete existingRaw.readingStatsJson;
+
         const values = {
           uid: cleanUid,
           name: cleanStr(item.name, 200) || existing?.name || "",
@@ -1754,9 +1810,7 @@ export async function commitForensicRecoveryTransaction(params: {
           deviceRescueMeta: existing?.deviceRescueMeta ?? null,
           mergedIntoUid: "",
           rawPayload: {
-            ...(existing?.rawPayload && typeof existing.rawPayload === "object"
-              ? existing.rawPayload
-              : {}),
+            ...existingRaw,
             forensicRecoveredAt: now.toISOString(),
             forensicRecoveredBy: params.adminEmail,
           },

@@ -313,17 +313,27 @@ sqlDbRouter.post("/reading-sessions", requireAuth, async (req: AuthRequest, res:
       res.status(403).json({ error: "Bạn không có quyền ghi dữ liệu của tài khoản này." });
       return;
     }
-    const saved = await saveReadingCheckpoint(
-      req.user?.isAdmin
-        ? payload
-        : {
-            ...payload,
-            uid: targetUid,
-            userId: targetUid,
-            userEmail: req.user?.email ?? "",
-            reassignedByAdmin: false,
-          }
-    );
+    const saved =
+      req.user?.isAdmin && payload.skipProfileCredit === true
+        ? await upsertReadingSession(
+            {
+              ...payload,
+              uid: targetUid,
+              userId: targetUid,
+            },
+            false
+          )
+        : await saveReadingCheckpoint(
+            req.user?.isAdmin
+              ? payload
+              : {
+                  ...payload,
+                  uid: targetUid,
+                  userId: targetUid,
+                  userEmail: req.user?.email ?? "",
+                  reassignedByAdmin: false,
+                }
+          );
     res.json({ status: "success", session: saved });
   } catch (err) {
     console.error("[SQL API] POST /reading-sessions failed:", err);

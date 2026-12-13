@@ -42,6 +42,7 @@ import {
   exportFullLocalStorageBackupJson,
   importFullLocalStorageBackupJson,
   getCurrentActiveAccountStorageId,
+  flushUnsyncedReadingSessionsToServer,
   AccountOptionForRestore,
   acquireGlobalReadingTimerLock,
   releaseGlobalReadingTimerLock,
@@ -1383,16 +1384,17 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       bookTitle: targetBook?.title || "Phiên đọc sách khôi phục",
       bookAuthor: targetBook?.author || "Thư viện READ+",
     });
+    const restoredStats = (res as any)?.nextStats ?? res;
+    const restoredStreak = Math.max(1, Number(restoredStats?.currentStreak) || 1);
+    void flushUnsyncedReadingSessionsToServer().catch(() => {});
 
     if (targetAccId === currentActiveId) {
-      setLocalRecoveredStreak((prev) =>
-        Math.max(prev, Number(res.nextStats.currentStreak) || 1)
-      );
+      setLocalRecoveredStreak((prev) => Math.max(prev, restoredStreak));
     }
     setSessionToast(
       `Đã ghi đè (Upsert) dữ liệu hôm nay cho tài khoản ${
         matchedAcc?.displayName || targetAccId
-      }: ${safeMins} phút, Chuỗi ${res.nextStats.currentStreak || 1} ngày!`
+      }: ${safeMins} phút, Chuỗi ${restoredStreak} ngày!`
     );
     window.setTimeout(() => {
       setSessionToast(null);
@@ -1483,17 +1485,16 @@ export const MyReadingCornerStats: React.FC<MyReadingCornerStatsProps> = ({
       bookTitle: targetBook?.title || "Phiên đọc sách khôi phục",
       bookAuthor: targetBook?.author || "Thư viện READ+",
     });
+    const restoredStats = (res as any)?.nextStats ?? res;
+    const restoredStreak = Math.max(safeStreak, Number(restoredStats?.currentStreak) || 0);
+    void flushUnsyncedReadingSessionsToServer().catch(() => {});
 
     if (targetAccId === currentActiveId) {
-      setLocalRecoveredStreak((prev) =>
-        Math.max(prev, Number(res.nextStats.currentStreak) || safeStreak)
-      );
+      setLocalRecoveredStreak((prev) => Math.max(prev, restoredStreak));
     }
 
     setSessionToast(
-      `Đã ghi đè (Upsert) phiên đọc hôm nay (${safeMins} phút • ${safePages} trang • Chuỗi ${
-        res.nextStats.currentStreak || safeStreak
-      } ngày) cho đúng tài khoản ${matchedAcc?.displayName || targetAccId}!`
+      `Đã ghi đè (Upsert) phiên đọc hôm nay (${safeMins} phút • ${safePages} trang • Chuỗi ${restoredStreak} ngày) cho đúng tài khoản ${matchedAcc?.displayName || targetAccId}!`
     );
     window.setTimeout(() => {
       setSessionToast(null);

@@ -3,6 +3,7 @@ import { collection, getDocs } from 'firebase/firestore';
 import { getLegacyFirestore } from '../firebase';
 import { sqlApiClient, type SqlForensicCommitPayload } from '../services/sqlApiClient';
 import type { JournalEntry, ManualStreakBase, ReadingStats } from '../types';
+import { isStreakUnbrokenAsOf } from './sessionStreak';
 import {
   type ReaderAnalyticsProfile,
   calculateStreak,
@@ -1180,11 +1181,26 @@ export function buildForensicReportFromEvidence(params: {
     const combinedBridgedOutageDates = Array.from(
       new Set([...existingBridged, ...outageBridgeDates])
     ).sort();
+    const combinedBridgedSet = new Set(combinedBridgedOutageDates);
+
+    const beforeActiveDates = Object.keys(beforeDaily).sort();
+    const afterActiveDates = Object.keys(afterDaily).sort();
+    const beforeLastDate = beforeActiveDates[beforeActiveDates.length - 1] || '';
+    const rawAfterLastDate = compareDateIsoMax(
+      ev.latestReadDate,
+      afterActiveDates[afterActiveDates.length - 1] || beforeLastDate
+    );
+    const hasUnbrokenEvidence = isStreakUnbrokenAsOf(
+      rawAfterLastDate,
+      todayIso,
+      combinedBridgedSet
+    );
 
     // Raw streak WITHOUT outage bridge (to see whether the outage bridge actually rescued a broken streak)
     const rawUnbridgedStreak = calculateStreak({
       dailyHistory: afterDaily,
       todayKey: todayIso,
+      lastReadDate: rawAfterLastDate || null,
       adminOverride: reader.adminOverride || null,
       manualStreakBase: reader.manualStreakBase || null,
       fallbackStreak: 0,
@@ -1194,9 +1210,10 @@ export function buildForensicReportFromEvidence(params: {
       dailyHistory: afterDaily,
       bridgedOutageDates: combinedBridgedOutageDates,
       todayKey: todayIso,
+      lastReadDate: rawAfterLastDate || null,
       adminOverride: reader.adminOverride || null,
       manualStreakBase: reader.manualStreakBase || null,
-      fallbackStreak: Math.max(beforeStreak, ev.maxStreak),
+      fallbackStreak: hasUnbrokenEvidence ? Math.max(beforeStreak, ev.maxStreak) : 0,
     });
 
     const isStreakBridged =
@@ -1208,7 +1225,9 @@ export function buildForensicReportFromEvidence(params: {
       );
     }
 
-    const autoAfterStreak = Math.max(beforeStreak, ev.maxStreak, bridgedCalculatedStreak);
+    const autoAfterStreak = hasUnbrokenEvidence
+      ? Math.max(beforeStreak, ev.maxStreak, bridgedCalculatedStreak)
+      : bridgedCalculatedStreak;
 
     // Apply Admin direct inline edits (100% on RAM)
     const hasManualMinutes =
@@ -1238,13 +1257,10 @@ export function buildForensicReportFromEvidence(params: {
     );
     const afterLongestStreak = Math.max(afterStreak, ev.maxLongestStreak);
 
-    const beforeActiveDates = Object.keys(beforeDaily).sort();
-    const afterActiveDates = Object.keys(afterDaily).sort();
-    const beforeLastDate = beforeActiveDates[beforeActiveDates.length - 1] || '';
-    const afterLastDate = compareDateIsoMax(
-      ev.latestReadDate,
-      afterActiveDates[afterActiveDates.length - 1] || beforeLastDate
-    );
+    const afterLastDate =
+      hasManualStreak && afterStreak > 0
+        ? compareDateIsoMax(rawAfterLastDate, todayIso)
+        : rawAfterLastDate;
 
     const deltaMinutes = afterTotalMinutes - beforeTotalMinutes;
     const deltaPages = Math.max(0, afterTotalPages - beforeTotalPages);
@@ -1252,12 +1268,22 @@ export function buildForensicReportFromEvidence(params: {
 
     // Build durable UTC+7 manualStreakBase whenever recovered/bridged/edited streak exceeds raw unbridged dailyHistory streak
     let nextManualStreakBase: ManualStreakBase | undefined = reader.manualStreakBase;
-    if (
+    if (hasManualStreak) {
+      if (afterStreak <= 0) {
+        nextManualStreakBase = undefined;
+      } else {
+        nextManualStreakBase = {
+          streak: afterStreak,
+          baseDate: todayIso,
+          updatedAt: Date.now(),
+          reason: manualEdit?.note?.trim() || 'Khôi phục chuỗi bởi Quản trị viên',
+        };
+      }
+    } else if (
       afterStreak > 0 &&
-      (afterStreak > rawUnbridgedStreak || isStreakBridged || hasManualStreak)
+      (afterStreak > rawUnbridgedStreak || isStreakBridged)
     ) {
-      const baseDate =
-        afterLastDate && afterLastDate <= todayIso ? afterLastDate : todayIso;
+      const baseDate = hasUnbrokenEvidence ? afterLastDate || todayIso : todayIso;
       nextManualStreakBase = {
         streak: afterStreak,
         baseDate,
@@ -1562,11 +1588,14 @@ export async function runMultiSourceForensicScan(
         for (const j of parsedJournals) {
           if (!j || isSampleMockEntry(j)) continue;
           const rawEntry = j as unknown as Record<string, unknown>;
+          const journalMins =
+            Number(j.readingMinutes || rawEntry.minutesSpent || rawEntry.minutes) || 0;
           if (
+            journalMins > 0 &&
             recordDayEvidence(
               ev,
-              j.createdAt || rawEntry.date,
-              Number(rawEntry.minutesSpent || rawEntry.minutes) || 15,
+              j.readingDate || j.createdAt || rawEntry.date,
+              journalMins,
               'Nhật ký nhúng trong hồ sơ'
             )
           ) {
@@ -2215,6 +2244,7 @@ export async function commitSelectedForensicRecovery(
       totalMinutes: c.after.totalMinutes,
       totalPages: c.after.totalPages,
       streak: c.after.currentStreak,
+      baseDate: c.manualStreakBase?.baseDate || latestReadDate,
       manualTotalMinutes: c.after.totalMinutes,
       manualCurrentStreak: c.after.currentStreak,
       manualLongestStreak: Math.max(c.after.longestStreak, c.after.currentStreak),

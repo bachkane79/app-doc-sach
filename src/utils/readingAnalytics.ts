@@ -2158,6 +2158,7 @@ export function aggregateUserReadingAnalytics(params: {
   readingHistoryByDate?: Record<string, { minutes: number; pages: number }>;
   manualStreakBase?: ManualStreakBase | null;
   adminOverride?: AdminProfileOverrideMetadata | null;
+  bridgedOutageDates?: string[];
   adminManagedState?: AdminManagedStudentProfileState | null;
 }): ReaderAnalyticsProfile {
   const {
@@ -3081,15 +3082,19 @@ export function aggregateUserReadingAnalytics(params: {
         : statsManualStreak
       : paramManualStreak || statsManualStreak;
 
-  const resolvedBridgedOutageDates: string[] = Array.isArray(params.readingStats?.bridgedOutageDates)
-    ? Array.from(
-        new Set(
-          params.readingStats.bridgedOutageDates
-            .map((d) => getVietnamDateKey(d, ''))
-            .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= todayIso)
-        )
-      ).sort()
-    : [];
+  const rawBridgedOutage = [
+    ...(Array.isArray(params.bridgedOutageDates) ? params.bridgedOutageDates : []),
+    ...(Array.isArray(params.readingStats?.bridgedOutageDates)
+      ? params.readingStats.bridgedOutageDates
+      : []),
+  ];
+  const resolvedBridgedOutageDates: string[] = Array.from(
+    new Set(
+      rawBridgedOutage
+        .map((d) => getVietnamDateKey(d, ''))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= todayIso)
+    )
+  ).sort();
 
   const rawStatsTotalMinutes = Math.max(
     Number(params.readingStats?.totalMinutes) || 0,
@@ -3413,6 +3418,7 @@ interface UnifiedUserRecord {
   readingHistoryByDate: Record<string, { minutes: number; pages: number }>;
   manualStreakBase?: ManualStreakBase | null;
   adminOverride?: AdminProfileOverrideMetadata | null;
+  bridgedOutageDates?: string[];
   adminManagedState?: AdminManagedStudentProfileState | null;
   personalBookshelf: Book[];
   readingProgressDocs: any[];
@@ -3811,6 +3817,25 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
       target.adminManagedState = source.adminManagedState;
     }
 
+    const todayBridgeKey = getVietnamDateKey();
+    const mergedBridgedOutageDates: string[] = Array.from(
+      new Set<string>(
+        [
+          ...(Array.isArray(target.bridgedOutageDates) ? target.bridgedOutageDates : []),
+          ...(Array.isArray(source.bridgedOutageDates) ? source.bridgedOutageDates : []),
+          ...(Array.isArray(target.readingStats?.bridgedOutageDates)
+            ? target.readingStats!.bridgedOutageDates
+            : []),
+          ...(Array.isArray(source.readingStats?.bridgedOutageDates)
+            ? source.readingStats!.bridgedOutageDates
+            : []),
+        ]
+          .map((d) => getVietnamDateKey(d, ''))
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= todayBridgeKey)
+      )
+    ).sort();
+    target.bridgedOutageDates = mergedBridgedOutageDates;
+
     target.firestoreUserTotalMinutes = Math.max(
       target.firestoreUserTotalMinutes || 0,
       source.firestoreUserTotalMinutes || 0
@@ -3876,6 +3901,9 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
         readingHistoryByDate: { ...target.readingHistoryByDate },
         ...(target.manualStreakBase ? { manualStreakBase: target.manualStreakBase } : {}),
         ...(target.adminOverride ? { adminOverride: target.adminOverride } : {}),
+        ...(mergedBridgedOutageDates.length > 0
+          ? { bridgedOutageDates: mergedBridgedOutageDates }
+          : {}),
       } as ReadingStats;
     }
 
@@ -4186,6 +4214,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
       readingHistoryByDate: {},
       manualStreakBase: null,
       adminOverride: null,
+      bridgedOutageDates: [],
       adminManagedState: null,
       personalBookshelf: [],
       readingProgressDocs: [],
@@ -4532,23 +4561,53 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
           extractSafePositiveTotal(data.pagesRead)
         );
 
+        const todayKeyBridge = getVietnamDateKey();
+        const collectBridgedDates = (rawArr: unknown) => {
+          if (!Array.isArray(rawArr)) return;
+          const existing = new Set<string>(u.bridgedOutageDates || []);
+          rawArr.forEach((d) => {
+            const normD = getVietnamDateKey(String(d || ''), '');
+            if (/^\d{4}-\d{2}-\d{2}$/.test(normD) && normD <= todayKeyBridge) {
+              existing.add(normD);
+            }
+          });
+          u.bridgedOutageDates = Array.from(existing).sort();
+        };
+        collectBridgedDates(data.bridgedOutageDates);
+        if (data.readingStats && typeof data.readingStats === 'object') {
+          collectBridgedDates((data.readingStats as any).bridgedOutageDates);
+        }
+
         if (
           data.readingStatsJson ||
+          (data.readingStats && typeof data.readingStats === 'object') ||
           docTopMinutes > 0 ||
           docTopPages > 0 ||
           data.adminOverride ||
           data.dailyHistory ||
           data.readingHistoryByDate ||
           data.manualStreakBase ||
+          (Array.isArray(data.bridgedOutageDates) && data.bridgedOutageDates.length > 0) ||
           Number(data.streak) > 0 ||
           Number(data.currentStreak) > 0 ||
           Number(data.readingStreak) > 0
         ) {
-          const parsedStats = parseJsonFieldSafely<ReadingStats | null>(
+          const parsedJsonStats = parseJsonFieldSafely<ReadingStats | null>(
             data.readingStatsJson,
             null,
             (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
           );
+          const objectStats =
+            data.readingStats &&
+            typeof data.readingStats === 'object' &&
+            !Array.isArray(data.readingStats)
+              ? (data.readingStats as ReadingStats)
+              : null;
+          const parsedStats: ReadingStats | null =
+            parsedJsonStats || objectStats
+              ? ({ ...(parsedJsonStats || {}), ...(objectStats || {}) } as ReadingStats)
+              : null;
+          collectBridgedDates(parsedStats?.bridgedOutageDates);
 
           if (parsedStats?.dailyHistory && typeof parsedStats.dailyHistory === 'object') {
             for (const [k, v] of Object.entries(parsedStats.dailyHistory)) {
@@ -4678,6 +4737,9 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
             readingHistoryByDate: { ...u.readingHistoryByDate },
             ...(u.manualStreakBase ? { manualStreakBase: u.manualStreakBase } : {}),
             ...(bestAdminOverride ? { adminOverride: bestAdminOverride } : {}),
+            ...(u.bridgedOutageDates && u.bridgedOutageDates.length > 0
+              ? { bridgedOutageDates: u.bridgedOutageDates }
+              : {}),
           };
         }
 
@@ -4953,6 +5015,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
         readingHistoryByDate: u.readingHistoryByDate,
         manualStreakBase: u.manualStreakBase,
         adminOverride: u.adminOverride,
+        bridgedOutageDates: u.bridgedOutageDates,
         adminManagedState: u.adminManagedState,
       });
       rawReaderProfiles.push(aggregated);
@@ -5738,7 +5801,8 @@ export function applyDirectOverrideToProfileObject(
   override: DirectReaderOverride,
   forceManualEdit = false
 ): ReaderAnalyticsProfile {
-  const cleanDayMinutes = Math.max(0, Math.min(90, Math.round(Number(override.minutesToday) || 0)));
+  const cleanDayMinutes = Math.max(0, Math.min(240, Math.round(Number(override.minutesToday) || 0)));
+  const sessionDayMinutes = Math.min(90, cleanDayMinutes);
   const dateIso = normalizeToDateIso(override.historicalDateIso);
   const displayDate = formatIsoToVnDate(dateIso);
   const todayIso = getVietnamDateKey();
@@ -5766,7 +5830,7 @@ export function applyDirectOverrideToProfileObject(
     nextDailyHistory[dateIso] = cleanDayMinutes;
     const dayPages = sanitizeSessionPages(
       0,
-      cleanDayMinutes,
+      sessionDayMinutes,
       `${profile.uid}-${cleanBookTitle}-${dateIso}`
     );
     const directSessionId = `sess-direct-${profile.uid}-${dateIso}`;
@@ -5783,7 +5847,7 @@ export function applyDirectOverrideToProfileObject(
       bookId: `book-direct-${cleanBookTitle.toLowerCase().replace(/\s+/g, '-')}`,
       bookTitle: cleanBookTitle,
       author: cleanBookAuthor,
-      minutes: cleanDayMinutes,
+      minutes: sessionDayMinutes,
       pagesRead: dayPages,
       source: 'ebook_timer',
       isRealTimeTodaySession: dateIso === todayIso,
@@ -5835,15 +5899,23 @@ export function applyDirectOverrideToProfileObject(
         ? Math.round(override.totalPages)
         : sanitizeSessionPages(0, baseAdminMins, profile.uid);
 
-    const hasExplicitStreakInput = Number(override.streak) > 0;
+    const hasExplicitStreakNumber =
+      typeof override.streak === 'number' && Number.isFinite(override.streak) && override.streak >= 0;
+    const explicitStreakInt = hasExplicitStreakNumber ? Math.round(override.streak) : -1;
+    const hasPositiveExplicitStreak = explicitStreakInt > 0;
+    const hasZeroExplicitStreak = explicitStreakInt === 0;
+
     const recalculatedStreakFromHistory = calculateStreak({
       dailyHistory: nextDailyHistory,
+      bridgedOutageDates: profile.bridgedOutageDates || [],
       todayKey: todayIso,
-      manualStreakBase: hasExplicitStreakInput ? null : profile.manualStreakBase || null,
+      manualStreakBase: hasExplicitStreakNumber ? null : profile.manualStreakBase || null,
     });
 
-    const baseAdminStreak = hasExplicitStreakInput
-      ? Math.round(Number(override.streak))
+    const baseAdminStreak = hasZeroExplicitStreak
+      ? 0
+      : hasPositiveExplicitStreak
+      ? explicitStreakInt
       : Math.max(recalculatedStreakFromHistory, updatedProfile.currentStreak);
 
     const finalMins = Math.max(0, baseAdminMins + addedMins);
@@ -5855,7 +5927,9 @@ export function applyDirectOverrideToProfileObject(
       baseDate: todayIso,
       updatedAt: overrideAtMs,
     };
-    const nextManualStreakBase: ManualStreakBase | undefined = hasExplicitStreakInput
+    const nextManualStreakBase: ManualStreakBase | undefined = hasZeroExplicitStreak
+      ? undefined
+      : hasPositiveExplicitStreak
       ? {
           streak: baseAdminStreak,
           baseDate: todayIso,
@@ -5863,10 +5937,13 @@ export function applyDirectOverrideToProfileObject(
         }
       : profile.manualStreakBase;
 
-    const finalStreak = hasExplicitStreakInput
+    const finalStreak = hasZeroExplicitStreak
+      ? 0
+      : hasPositiveExplicitStreak
       ? baseAdminStreak
       : calculateStreak({
           dailyHistory: nextDailyHistory,
+          bridgedOutageDates: profile.bridgedOutageDates || [],
           todayKey: todayIso,
           manualStreakBase: nextManualStreakBase || null,
         });
@@ -5932,22 +6009,27 @@ export function savePersistedReadersState(_readers: ReaderAnalyticsProfile[]): v
  * Cho phép Admin sửa trực tiếp Tổng số phút, Tổng số trang, Chuỗi ngày đọc VÀ/HOẶC bù lịch sử đọc theo ngày.
  * Đồng bộ ngay lập tức lên TẤT CẢ các document `users` thuộc về học sinh đó trên Firestore (cả `khkt-cccd-...`, `khkt-reg-...` và `{firebaseAuthUid}`).
  */
-export function updateReaderInStateAndStorage(
+export interface AdminSingleAccountRestoreParams {
+  uid: string;
+  totalMinutes?: number;
+  totalPages?: number;
+  streak?: number;
+  historicalDateIso: string;
+  dayMinutes: number;
+  bookTitle: string;
+  bookAuthor?: string;
+  isDirectAdminOverride?: boolean;
+}
+
+function prepareAdminSingleAccountRestore(
   currentReaders: ReaderAnalyticsProfile[],
-  params: {
-    uid: string;
-    totalMinutes?: number;
-    totalPages?: number;
-    streak?: number;
-    historicalDateIso: string;
-    dayMinutes: number;
-    bookTitle: string;
-    bookAuthor?: string;
-    isDirectAdminOverride?: boolean;
-  }
+  params: AdminSingleAccountRestoreParams
 ): {
   nextReaders: ReaderAnalyticsProfile[];
   updatedReader: ReaderAnalyticsProfile | null;
+  canonicalDocId: string;
+  upsertPayload: Record<string, unknown> | null;
+  directSessionPayload: Record<string, unknown> | null;
 } {
   const baseList = ensureStrictUniqueReadersList(
     Array.isArray(currentReaders) ? currentReaders : []
@@ -5955,247 +6037,314 @@ export function updateReaderInStateAndStorage(
 
   const selectedUserId = String(params.uid || '').trim();
   if (!selectedUserId || isPlaceholderOrGuestUid(selectedUserId)) {
-    return { nextReaders: baseList, updatedReader: null };
+    return {
+      nextReaders: baseList,
+      updatedReader: null,
+      canonicalDocId: '',
+      upsertPayload: null,
+      directSessionPayload: null,
+    };
   }
 
   let updatedReader: ReaderAnalyticsProfile | null = null;
+  let resolvedCanonicalDocId = '';
+  let upsertPayload: Record<string, unknown> | null = null;
+  let directSessionPayload: Record<string, unknown> | null = null;
   const nowMs = Date.now();
   const todayIso = getVietnamDateKey();
   const cleanDateIso = normalizeToDateIso(params.historicalDateIso);
-  const cleanDayMins = Math.max(0, Math.min(90, Math.round(Number(params.dayMinutes) || 0)));
+  const cleanDayMins = Math.max(0, Math.min(240, Math.round(Number(params.dayMinutes) || 0)));
+  const sessionDayMins = Math.min(90, cleanDayMins);
 
   const nextReaders = baseList.map((user) => {
     // CHỈ cập nhật cho đúng 1 tài khoản học sinh đang được chọn
-    if (user.uid === selectedUserId) {
-      const explicitTotalMinutes =
-        typeof params.totalMinutes === 'number' && params.totalMinutes >= 0
-          ? Math.round(params.totalMinutes)
-          : 0;
-      const explicitTotalPages =
-        typeof params.totalPages === 'number' && params.totalPages >= 0
-          ? Math.round(params.totalPages)
-          : 0;
-      const explicitStreak =
-        typeof params.streak === 'number' && params.streak >= 0
-          ? Math.round(params.streak)
-          : 0;
-
-      const cleanTitle = (params.bookTitle || '').trim() || 'Sách đang đọc trên READ+';
-      const cleanAuthor = params.bookAuthor || user.booksReadList[0]?.author || 'Tác giả';
-
-      const initialOverride: DirectReaderOverride = {
-        uid: user.uid,
-        targetName: user.name,
-        totalMinutes: explicitTotalMinutes,
-        totalPages: explicitTotalPages,
-        streak: explicitStreak,
-        minutesToday: cleanDayMins,
-        historicalDateIso: cleanDateIso,
-        bookTitle: cleanTitle,
-        bookAuthor: cleanAuthor,
-        updatedAt: new Date(nowMs).toISOString(),
-        updatedAtMs: nowMs,
-        isDirectAdminOverride: params.isDirectAdminOverride !== false,
-      };
-
-      const recalculated = applyDirectOverrideToProfileObject(user, initialOverride, true);
-
-      // Đồng bộ trực tiếp lên Cloud Firestore cho TẤT CẢ các document `users` thuộc về học sinh này
-      try {
-        const nextDailyHistory: Record<string, number> = {
-          ...(recalculated.dailyHistory || {}),
-        };
-        if (cleanDayMins > 0) {
-          nextDailyHistory[cleanDateIso] = cleanDayMins;
-        }
-        const historyByDate: Record<string, { minutes: number; pages: number }> = {};
-        for (const [dKey, minsVal] of Object.entries(nextDailyHistory)) {
-          const cleanKey = getVietnamDateKey(dKey, '');
-          const m = Math.round(Number(minsVal) || 0);
-          if (cleanKey && m > 0) {
-            historyByDate[cleanKey] = {
-              minutes: m,
-              pages: sanitizeSessionPages(0, m, `${user.uid}-${cleanKey}`),
-            };
-          }
-        }
-        for (const s of recalculated.rawSessions || []) {
-          if (!s.dateIso || s.minutes <= 0) continue;
-          const prevDay = historyByDate[s.dateIso] || { minutes: 0, pages: 0 };
-          const sumSessionMinsForDay = (recalculated.rawSessions || [])
-            .filter((rs) => rs.dateIso === s.dateIso && rs.minutes > 0)
-            .reduce((acc, rs) => acc + rs.minutes, 0);
-          const sumSessionPagesForDay = (recalculated.rawSessions || [])
-            .filter((rs) => rs.dateIso === s.dateIso && rs.minutes > 0)
-            .reduce((acc, rs) => acc + rs.pagesRead, 0);
-          historyByDate[s.dateIso] = {
-            minutes: Math.max(prevDay.minutes, sumSessionMinsForDay),
-            pages: Math.max(prevDay.pages, sumSessionPagesForDay),
-          };
-          nextDailyHistory[s.dateIso] = Math.max(
-            nextDailyHistory[s.dateIso] || 0,
-            historyByDate[s.dateIso].minutes
-          );
-        }
-
-        const manualStreakBaseToSave: ManualStreakBase | undefined =
-          explicitStreak > 0
-            ? {
-                streak: explicitStreak,
-                baseDate: todayIso,
-                updatedAt: nowMs,
-              }
-            : recalculated.manualStreakBase;
-
-        const finalComputedStreak =
-          explicitStreak > 0
-            ? explicitStreak
-            : calculateStreak({
-                dailyHistory: nextDailyHistory,
-                todayKey: todayIso,
-                manualStreakBase: manualStreakBaseToSave || null,
-              });
-
-        const adminOverrideMeta: AdminProfileOverrideMetadata = {
-          totalMinutes: recalculated.totalMinutes,
-          totalPages: recalculated.totalPages,
-          streak: finalComputedStreak,
-          baseDate: todayIso,
-          updatedAt: nowMs,
-        };
-
-        const activeDates = Object.keys(nextDailyHistory)
-          .filter((k) => (Number(nextDailyHistory[k]) || 0) >= minStreakMinutesForDate(k))
-          .sort();
-        const latestReadDateKey =
-          activeDates[activeDates.length - 1] || recalculated.lastActiveIso || cleanDateIso;
-
-        const syncedStats: ReadingStats = {
-          totalMinutes: recalculated.totalMinutes,
-          totalMinutesRead: recalculated.totalMinutes,
-          totalMinutesToday: Number(nextDailyHistory[todayIso]) || recalculated.minutesToday,
-          totalMinutesWeek: recalculated.totalMinutes,
-          totalSecondsToday: (Number(nextDailyHistory[todayIso]) || recalculated.minutesToday) * 60,
-          totalPagesToday: historyByDate[todayIso]?.pages || 0,
-          totalPagesWeek: recalculated.totalPages,
-          totalPagesRead: recalculated.totalPages,
-          totalBooksFinished: Math.max(1, recalculated.booksReadCount),
-          currentStreak: finalComputedStreak,
-          streak: finalComputedStreak,
-          longestStreak: finalComputedStreak,
-          lastReadDate: latestReadDateKey,
-          lastSessionDate: latestReadDateKey,
-          activeDates,
-          dailyHistory: nextDailyHistory,
-          readingHistoryByDate: historyByDate,
-          ...(manualStreakBaseToSave ? { manualStreakBase: manualStreakBaseToSave } : {}),
-          adminOverride: adminOverrideMeta,
-        };
-        const serializedStats = JSON.stringify(syncedStats);
-
-        const cleanEmail = normalizeEmailKey(user.email);
-        const cleanCccd =
-          normalizeCccdKey(user.cccdNumber) || extractEmbeddedCccdFromId(user.uid);
-
-        // QUY TẮC 4: CHỈ GHI ĐÚNG 1 DOCUMENT ID CHUẨN DUY NHẤT (`khkt-cccd-{cccd}` hoặc `uid` gốc giữ nguyên chữ hoa/thường),
-        // TUYỆT ĐỐI KHÔNG nhân bản ghi sang nhiều alias doc hoặc quét toàn bộ collection `users` để ghi đúp!
-        const canonicalDocId =
-          (cleanCccd && cleanCccd.length >= 6 && !/^0+$/.test(cleanCccd)
-            ? `khkt-cccd-${cleanCccd}`
-            : '') ||
-          resolveStudentDocId({
-            uid: user.uid,
-            email: cleanEmail,
-            cccdNumber: cleanCccd,
-            studentName: user.name,
-            allowLocalFallback: false,
-          }) ||
-          sanitizeFirestoreDocId(user.uid);
-
-        if (canonicalDocId && !isPlaceholderOrGuestUid(canonicalDocId)) {
-          const singlePayload = {
-            id: canonicalDocId,
-            uid: canonicalDocId,
-            name: user.name,
-            ...(user.className ? { className: user.className } : {}),
-            ...(user.school ? { school: user.school } : {}),
-            email: cleanEmail || '',
-            userEmail: cleanEmail || '',
-            cccdNumber: cleanCccd || '',
-            totalMinutes: recalculated.totalMinutes,
-            totalMinutesRead: recalculated.totalMinutes,
-            minutesRead: recalculated.totalMinutes,
-            readingTime: recalculated.totalMinutes,
-            totalPagesRead: recalculated.totalPages,
-            totalPages: recalculated.totalPages,
-            pagesRead: recalculated.totalPages,
-            streak: finalComputedStreak,
-            readingStreak: finalComputedStreak,
-            currentStreak: finalComputedStreak,
-            longestStreak: finalComputedStreak,
-            lastReadDate: latestReadDateKey,
-            dailyHistory: nextDailyHistory,
-            readingHistoryByDate: historyByDate,
-            ...(manualStreakBaseToSave ? { manualStreakBase: manualStreakBaseToSave } : {}),
-            adminOverride: adminOverrideMeta,
-            readingStatsJson: serializedStats,
-            updatedAt: new Date(nowMs).toISOString(),
-          };
-
-          sqlApiClient
-            .upsertUser(canonicalDocId, {
-              ...stripUndefined(singlePayload),
-              forceExactStats: true,
-              replaceDailyHistory: true,
-            })
-            .catch(() => {});
-        }
-
-        if (cleanDayMins > 0 && canonicalDocId && !isPlaceholderOrGuestUid(canonicalDocId)) {
-          const directSessionId = `sess-direct-${canonicalDocId}-${cleanDateIso}`;
-          const dayPages = sanitizeSessionPages(
-            0,
-            cleanDayMins,
-            `${canonicalDocId}-${cleanTitle}-${cleanDateIso}`
-          );
-          sqlApiClient
-            .saveReadingSession(
-              stripUndefined({
-                id: directSessionId,
-                uid: canonicalDocId,
-                userName: user.name,
-                userEmail: cleanEmail || '',
-                cccdNumber: cleanCccd || '',
-                studentClass: user.className || '',
-                dateIso: cleanDateIso,
-                timestampMs: nowMs,
-                bookId: `book-direct-${cleanTitle.toLowerCase().replace(/\s+/g, '-')}`,
-                bookTitle: cleanTitle,
-                author: cleanAuthor,
-                minutes: cleanDayMins,
-                pagesRead: dayPages,
-                source: 'ebook_timer',
-                updatedAt: new Date(nowMs).toISOString(),
-              })
-            )
-            .catch(() => {});
-        }
-
-        recalculated.currentStreak = finalComputedStreak;
-        recalculated.streakDays = finalComputedStreak;
-        recalculated.dailyHistory = nextDailyHistory;
-        recalculated.manualStreakBase = manualStreakBaseToSave;
-        recalculated.adminOverride = adminOverrideMeta;
-      } catch {
-        // Ignore Firestore offline errors
-      }
-
-      updatedReader = recalculated;
-      return recalculated;
+    if (user.uid !== selectedUserId) {
+      return user;
     }
 
-    return user;
+    const explicitTotalMinutes =
+      typeof params.totalMinutes === 'number' && params.totalMinutes >= 0
+        ? Math.round(params.totalMinutes)
+        : 0;
+    const explicitTotalPages =
+      typeof params.totalPages === 'number' && params.totalPages >= 0
+        ? Math.round(params.totalPages)
+        : 0;
+    const hasExplicitStreakParam =
+      typeof params.streak === 'number' && Number.isFinite(params.streak) && params.streak >= 0;
+    const explicitStreak = hasExplicitStreakParam ? Math.round(params.streak!) : -1;
+
+    const cleanTitle = (params.bookTitle || '').trim() || 'Sách đang đọc trên READ+';
+    const cleanAuthor = params.bookAuthor || user.booksReadList[0]?.author || 'Tác giả';
+
+    const initialOverride: DirectReaderOverride = {
+      uid: user.uid,
+      targetName: user.name,
+      totalMinutes: explicitTotalMinutes,
+      totalPages: explicitTotalPages,
+      streak: hasExplicitStreakParam ? explicitStreak : 0,
+      minutesToday: cleanDayMins,
+      historicalDateIso: cleanDateIso,
+      bookTitle: cleanTitle,
+      bookAuthor: cleanAuthor,
+      updatedAt: new Date(nowMs).toISOString(),
+      updatedAtMs: nowMs,
+      isDirectAdminOverride: params.isDirectAdminOverride !== false,
+    };
+
+    const recalculated = applyDirectOverrideToProfileObject(user, initialOverride, true);
+
+    const nextDailyHistory: Record<string, number> = {
+      ...(recalculated.dailyHistory || {}),
+    };
+    if (cleanDayMins > 0) {
+      nextDailyHistory[cleanDateIso] = cleanDayMins;
+    }
+    const historyByDate: Record<string, { minutes: number; pages: number }> = {};
+    for (const [dKey, minsVal] of Object.entries(nextDailyHistory)) {
+      const cleanKey = getVietnamDateKey(dKey, '');
+      const m = Math.round(Number(minsVal) || 0);
+      if (cleanKey && m > 0) {
+        historyByDate[cleanKey] = {
+          minutes: m,
+          pages: sanitizeSessionPages(0, m, `${user.uid}-${cleanKey}`),
+        };
+      }
+    }
+    for (const s of recalculated.rawSessions || []) {
+      if (!s.dateIso || s.minutes <= 0) continue;
+      const prevDay = historyByDate[s.dateIso] || { minutes: 0, pages: 0 };
+      const sumSessionMinsForDay = (recalculated.rawSessions || [])
+        .filter((rs) => rs.dateIso === s.dateIso && rs.minutes > 0)
+        .reduce((acc, rs) => acc + rs.minutes, 0);
+      const sumSessionPagesForDay = (recalculated.rawSessions || [])
+        .filter((rs) => rs.dateIso === s.dateIso && rs.minutes > 0)
+        .reduce((acc, rs) => acc + rs.pagesRead, 0);
+      historyByDate[s.dateIso] = {
+        minutes: Math.max(prevDay.minutes, sumSessionMinsForDay),
+        pages: Math.max(prevDay.pages, sumSessionPagesForDay),
+      };
+      nextDailyHistory[s.dateIso] = Math.max(
+        nextDailyHistory[s.dateIso] || 0,
+        historyByDate[s.dateIso].minutes
+      );
+    }
+
+    const manualStreakBaseToSave: ManualStreakBase | undefined =
+      explicitStreak === 0
+        ? undefined
+        : explicitStreak > 0
+        ? {
+            streak: explicitStreak,
+            baseDate: todayIso,
+            updatedAt: nowMs,
+          }
+        : recalculated.manualStreakBase;
+
+    const finalComputedStreak =
+      explicitStreak === 0
+        ? 0
+        : explicitStreak > 0
+        ? explicitStreak
+        : calculateStreak({
+            dailyHistory: nextDailyHistory,
+            bridgedOutageDates: user.bridgedOutageDates || [],
+            todayKey: todayIso,
+            manualStreakBase: manualStreakBaseToSave || null,
+          });
+
+    const adminOverrideMeta: AdminProfileOverrideMetadata = {
+      totalMinutes: recalculated.totalMinutes,
+      totalPages: recalculated.totalPages,
+      streak: finalComputedStreak,
+      baseDate: todayIso,
+      updatedAt: nowMs,
+    };
+
+    const activeDates = Object.keys(nextDailyHistory)
+      .filter((k) => (Number(nextDailyHistory[k]) || 0) >= minStreakMinutesForDate(k))
+      .sort();
+    const rawLatestDateKey =
+      activeDates[activeDates.length - 1] ||
+      recalculated.lastActiveIso ||
+      (cleanDayMins > 0 ? cleanDateIso : '');
+    const latestReadDateKey =
+      finalComputedStreak > 0
+        ? [rawLatestDateKey, todayIso]
+            .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+            .sort()
+            .pop() || todayIso
+        : rawLatestDateKey;
+
+    const bridgedOutageDates = Array.isArray(user.bridgedOutageDates)
+      ? user.bridgedOutageDates
+      : [];
+
+    const syncedStats: ReadingStats = {
+      totalMinutes: recalculated.totalMinutes,
+      totalMinutesRead: recalculated.totalMinutes,
+      totalMinutesToday: Number(nextDailyHistory[todayIso]) || recalculated.minutesToday,
+      totalMinutesWeek: recalculated.totalMinutes,
+      totalSecondsToday: (Number(nextDailyHistory[todayIso]) || recalculated.minutesToday) * 60,
+      totalPagesToday: historyByDate[todayIso]?.pages || 0,
+      totalPagesWeek: recalculated.totalPages,
+      totalPagesRead: recalculated.totalPages,
+      totalBooksFinished: Math.max(1, recalculated.booksReadCount),
+      currentStreak: finalComputedStreak,
+      streak: finalComputedStreak,
+      longestStreak: Math.max(finalComputedStreak, Number(user.currentStreak) || 0),
+      lastReadDate: latestReadDateKey,
+      lastSessionDate: latestReadDateKey,
+      activeDates,
+      dailyHistory: nextDailyHistory,
+      readingHistoryByDate: historyByDate,
+      ...(manualStreakBaseToSave ? { manualStreakBase: manualStreakBaseToSave } : {}),
+      ...(bridgedOutageDates.length > 0 ? { bridgedOutageDates } : {}),
+      adminOverride: adminOverrideMeta,
+    };
+    const serializedStats = JSON.stringify(syncedStats);
+
+    const cleanEmail = normalizeEmailKey(user.email);
+    const cleanCccd =
+      normalizeCccdKey(user.cccdNumber) || extractEmbeddedCccdFromId(user.uid);
+
+    const canonicalDocId =
+      (cleanCccd && cleanCccd.length >= 6 && !/^0+$/.test(cleanCccd)
+        ? `khkt-cccd-${cleanCccd}`
+        : '') ||
+      resolveStudentDocId({
+        uid: user.uid,
+        email: cleanEmail,
+        cccdNumber: cleanCccd,
+        studentName: user.name,
+        allowLocalFallback: false,
+      }) ||
+      sanitizeFirestoreDocId(user.uid);
+
+    if (canonicalDocId && !isPlaceholderOrGuestUid(canonicalDocId)) {
+      resolvedCanonicalDocId = canonicalDocId;
+      upsertPayload = {
+        ...stripUndefined({
+          id: canonicalDocId,
+          uid: canonicalDocId,
+          name: user.name,
+          ...(user.className ? { className: user.className } : {}),
+          ...(user.school ? { school: user.school } : {}),
+          email: cleanEmail || '',
+          userEmail: cleanEmail || '',
+          cccdNumber: cleanCccd || '',
+          totalMinutes: recalculated.totalMinutes,
+          totalMinutesRead: recalculated.totalMinutes,
+          minutesRead: recalculated.totalMinutes,
+          readingTime: recalculated.totalMinutes,
+          totalPagesRead: recalculated.totalPages,
+          totalPages: recalculated.totalPages,
+          pagesRead: recalculated.totalPages,
+          streak: finalComputedStreak,
+          readingStreak: finalComputedStreak,
+          currentStreak: finalComputedStreak,
+          longestStreak: Math.max(finalComputedStreak, Number(user.currentStreak) || 0),
+          lastReadDate: latestReadDateKey,
+          dailyHistory: nextDailyHistory,
+          readingHistoryByDate: historyByDate,
+          adminOverride: adminOverrideMeta,
+          readingStats: syncedStats,
+          readingStatsJson: serializedStats,
+          updatedAt: new Date(nowMs).toISOString(),
+        }),
+        manualStreakBase: manualStreakBaseToSave ?? null,
+        forceExactStats: true,
+        replaceDailyHistory: true,
+      };
+
+      if (cleanDayMins > 0) {
+        const directSessionId = `sess-direct-${canonicalDocId}-${cleanDateIso}`;
+        const dayPages = sanitizeSessionPages(
+          0,
+          sessionDayMins,
+          `${canonicalDocId}-${cleanTitle}-${cleanDateIso}`
+        );
+        directSessionPayload = {
+          ...stripUndefined({
+            id: directSessionId,
+            uid: canonicalDocId,
+            userName: user.name,
+            userEmail: cleanEmail || '',
+            cccdNumber: cleanCccd || '',
+            studentClass: user.className || '',
+            dateIso: cleanDateIso,
+            timestampMs: nowMs,
+            bookId: `book-direct-${cleanTitle.toLowerCase().replace(/\s+/g, '-')}`,
+            bookTitle: cleanTitle,
+            author: cleanAuthor,
+            minutes: sessionDayMins,
+            pagesRead: dayPages,
+            source: 'ebook_timer',
+            updatedAt: new Date(nowMs).toISOString(),
+          }),
+          skipProfileCredit: true,
+        };
+      }
+    }
+
+    recalculated.currentStreak = finalComputedStreak;
+    recalculated.streakDays = finalComputedStreak;
+    recalculated.dailyHistory = nextDailyHistory;
+    recalculated.manualStreakBase = manualStreakBaseToSave;
+    recalculated.adminOverride = adminOverrideMeta;
+    updatedReader = recalculated;
+    return recalculated;
   });
+
+  return {
+    nextReaders,
+    updatedReader,
+    canonicalDocId: resolvedCanonicalDocId,
+    upsertPayload,
+    directSessionPayload,
+  };
+}
+
+/**
+ * Cập nhật thuần trên RAM DUY NHẤT object của tài khoản đang chọn (`user.uid === selectedUserId`).
+ */
+export function updateReaderInStateAndStorage(
+  currentReaders: ReaderAnalyticsProfile[],
+  params: AdminSingleAccountRestoreParams
+): {
+  nextReaders: ReaderAnalyticsProfile[];
+  updatedReader: ReaderAnalyticsProfile | null;
+} {
+  const { nextReaders, updatedReader } = prepareAdminSingleAccountRestore(currentReaders, params);
+  return { nextReaders, updatedReader };
+}
+
+/**
+ * Lưu tuần tự & await dữ liệu khôi phục 1 học sinh lên Cloud SQL (không bắn trùng lặp, không nuốt lỗi).
+ */
+export async function persistAdminSingleAccountRestore(
+  currentReaders: ReaderAnalyticsProfile[],
+  params: AdminSingleAccountRestoreParams
+): Promise<{
+  nextReaders: ReaderAnalyticsProfile[];
+  updatedReader: ReaderAnalyticsProfile;
+}> {
+  const {
+    nextReaders,
+    updatedReader,
+    canonicalDocId,
+    upsertPayload,
+    directSessionPayload,
+  } = prepareAdminSingleAccountRestore(currentReaders, params);
+
+  if (!updatedReader || !canonicalDocId || !upsertPayload) {
+    throw new Error('Không xác định được mã tài khoản hợp lệ để lưu lên máy chủ.');
+  }
+
+  await sqlApiClient.upsertUser(canonicalDocId, upsertPayload);
+  if (directSessionPayload) {
+    await sqlApiClient.saveReadingSession(directSessionPayload);
+  }
 
   return { nextReaders, updatedReader };
 }
@@ -6379,43 +6528,51 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
         );
       }
 
-      if (d.readingStatsJson) {
-        const parsedStats = safeParseJson<ReadingStats | null>(
-          d.readingStatsJson,
-          null,
-          (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
-        );
-        if (parsedStats) {
-          if (parsedStats.dailyHistory && typeof parsedStats.dailyHistory === 'object') {
-            for (const [k, v] of Object.entries(parsedStats.dailyHistory)) {
-              recordHistoricalDayForMatchingReader({ uid: matchedReader.uid }, k, v, false);
-            }
+      const parsedJsonStats = d.readingStatsJson
+        ? safeParseJson<ReadingStats | null>(
+            d.readingStatsJson,
+            null,
+            (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
+          )
+        : null;
+      const objectStats =
+        d.readingStats && typeof d.readingStats === 'object' && !Array.isArray(d.readingStats)
+          ? (d.readingStats as ReadingStats)
+          : null;
+      const parsedStats: ReadingStats | null =
+        parsedJsonStats || objectStats
+          ? ({ ...(parsedJsonStats || {}), ...(objectStats || {}) } as ReadingStats)
+          : null;
+      if (parsedStats) {
+        if (parsedStats.dailyHistory && typeof parsedStats.dailyHistory === 'object') {
+          for (const [k, v] of Object.entries(parsedStats.dailyHistory)) {
+            recordHistoricalDayForMatchingReader({ uid: matchedReader.uid }, k, v, false);
           }
-          if (
-            parsedStats.readingHistoryByDate &&
-            typeof parsedStats.readingHistoryByDate === 'object'
-          ) {
-            for (const [k, v] of Object.entries(parsedStats.readingHistoryByDate)) {
-              recordHistoricalDayForMatchingReader(
-                { uid: matchedReader.uid },
-                k,
-                (v as any)?.minutes ?? v,
-                false
-              );
-            }
-          }
-          if (
-            parsedStats.lastReadDate &&
-            isExplicitValidDateString(parsedStats.lastReadDate) &&
-            (Number(parsedStats.totalMinutesToday) || 0) > 0
-          ) {
+        }
+        if (
+          parsedStats.readingHistoryByDate &&
+          typeof parsedStats.readingHistoryByDate === 'object'
+        ) {
+          for (const [k, v] of Object.entries(parsedStats.readingHistoryByDate)) {
             recordHistoricalDayForMatchingReader(
               { uid: matchedReader.uid },
-              parsedStats.lastReadDate,
-              Math.min(90, Number(parsedStats.totalMinutesToday)),
+              k,
+              (v as any)?.minutes ?? v,
               false
             );
           }
+        }
+        if (
+          parsedStats.lastReadDate &&
+          isExplicitValidDateString(parsedStats.lastReadDate) &&
+          (Number(parsedStats.totalMinutesToday) || 0) > 0
+        ) {
+          recordHistoricalDayForMatchingReader(
+            { uid: matchedReader.uid },
+            parsedStats.lastReadDate,
+            Math.min(90, Number(parsedStats.totalMinutesToday)),
+            false
+          );
         }
       }
 
@@ -6638,6 +6795,7 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
     const nextTotalMinutes = Math.max(prevMaxTotalMins, sumDailyHistoryMins);
     const nextStreak = calculateStreak({
       dailyHistory: mergedDailyHistory,
+      bridgedOutageDates: reader.bridgedOutageDates || [],
       todayKey: todayIso,
       lastReadDate: reader.lastActiveIso ? getVietnamDateKey(reader.lastActiveIso, '') : null,
       adminOverride: reader.adminOverride || null,
@@ -6667,6 +6825,9 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
         (reader.lastActiveIso ? getVietnamDateKey(reader.lastActiveIso, '') : '') ||
         todayIso;
 
+      const bridgedDates = Array.isArray(reader.bridgedOutageDates)
+        ? reader.bridgedOutageDates
+        : [];
       const syncedStats: ReadingStats = {
         totalMinutes: nextTotalMinutes,
         totalMinutesRead: nextTotalMinutes,
@@ -6688,6 +6849,7 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
         readingHistoryByDate: historyByDate,
         ...(reader.manualStreakBase ? { manualStreakBase: reader.manualStreakBase } : {}),
         ...(reader.adminOverride ? { adminOverride: reader.adminOverride } : {}),
+        ...(bridgedDates.length > 0 ? { bridgedOutageDates: bridgedDates } : {}),
       };
 
       writePromises.push(
@@ -6711,6 +6873,8 @@ export async function scanAndRecoverHistoricalDataFromFirestore(
               lastReadDate: latestReadDate,
               dailyHistory: mergedDailyHistory,
               ...(reader.manualStreakBase ? { manualStreakBase: reader.manualStreakBase } : {}),
+              ...(bridgedDates.length > 0 ? { bridgedOutageDates: bridgedDates } : {}),
+              readingStats: syncedStats,
               readingStatsJson: JSON.stringify(syncedStats),
               updatedAt: new Date().toISOString(),
             })
