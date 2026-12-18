@@ -257,21 +257,6 @@ function createDefaultUsers(): StoredUser[] {
       createdAt: "2026-10-15T14:20:00.000Z",
       lastLoginAt: now,
     },
-    {
-      id: "user-reader-03",
-      name: "Lê Hoàng Nam",
-      email: "hoangnam.reader@gmail.com",
-      passwordHash: readerPwd.hash,
-      passwordSalt: readerPwd.salt,
-      role: "reader",
-      avatar: "https://api.dicebear.com/7.x/notionists/svg?seed=HoangNam&backgroundColor=e0e7ff",
-      readingStreak: 4,
-      dailyReadingGoalMinutes: 20,
-      preferredTheme: "dark",
-      isBanned: false,
-      createdAt: "2026-10-19T19:10:00.000Z",
-      lastLoginAt: now,
-    },
   ];
 }
 
