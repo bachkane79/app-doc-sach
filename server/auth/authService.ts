@@ -242,21 +242,6 @@ function createDefaultUsers(): StoredUser[] {
       createdAt: "2026-10-12T09:30:00.000Z",
       lastLoginAt: now,
     },
-    {
-      id: "user-reader-02",
-      name: "Trần Lê Bảo Ngọc",
-      email: "baongoc.9a5@thcs.edu.vn",
-      passwordHash: readerPwd.hash,
-      passwordSalt: readerPwd.salt,
-      role: "reader",
-      avatar: "https://api.dicebear.com/7.x/notionists/svg?seed=BaoNgoc&backgroundColor=fce7f3",
-      readingStreak: 9,
-      dailyReadingGoalMinutes: 30,
-      preferredTheme: "sepia",
-      isBanned: false,
-      createdAt: "2026-10-15T14:20:00.000Z",
-      lastLoginAt: now,
-    },
   ];
 }
 
