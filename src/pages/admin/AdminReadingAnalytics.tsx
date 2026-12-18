@@ -20,6 +20,7 @@ import {
   persistAdminSingleAccountRestore,
   scanAndRecoverHistoricalDataFromFirestore,
   buildSystemReadingChartSeries,
+  buildContinuousWeeksSeries,
   getVietnamDateKey,
   getReadingDayAudit,
   toSafeStr,
@@ -160,6 +161,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
         ),
         dailySeries7Days: syncedCharts.dailySeries7Days,
         weeklySeries4Weeks: syncedCharts.weeklySeries4Weeks,
+        weeklySeries6Weeks: syncedCharts.weeklySeries6Weeks,
         readerProfiles: list,
         unassignedRecords: [],
         rawSourcesDiagnostics: {
@@ -374,6 +376,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
         totalMinutes7Days: syncedCharts.totalMinutes7Days,
         dailySeries7Days: syncedCharts.dailySeries7Days,
         weeklySeries4Weeks: syncedCharts.weeklySeries4Weeks,
+        weeklySeries6Weeks: syncedCharts.weeklySeries6Weeks,
         totalPagesAllTime: finalReaders.reduce((s, p) => s + (Number(p.totalPages) || 0), 0),
         totalBooksRead: finalReaders.reduce((s, p) => s + (Number(p.booksReadCount) || 0), 0),
         totalSessions: finalReaders.reduce((s, p) => s + (Number(p.totalSessions) || 0), 0),
@@ -480,6 +483,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
               totalMinutes7Days: syncedCharts.totalMinutes7Days,
               dailySeries7Days: syncedCharts.dailySeries7Days,
               weeklySeries4Weeks: syncedCharts.weeklySeries4Weeks,
+              weeklySeries6Weeks: syncedCharts.weeklySeries6Weeks,
               totalPagesAllTime: cleanedReaders.reduce((s, p) => s + p.totalPages, 0),
               totalBooksRead: cleanedReaders.reduce((s, p) => s + p.booksReadCount, 0),
               totalSessions: cleanedReaders.reduce((s, p) => s + p.totalSessions, 0),
@@ -623,6 +627,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
               totalMinutes7Days: syncedCharts.totalMinutes7Days,
               dailySeries7Days: syncedCharts.dailySeries7Days,
               weeklySeries4Weeks: syncedCharts.weeklySeries4Weeks,
+              weeklySeries6Weeks: syncedCharts.weeklySeries6Weeks,
               totalPagesAllTime: nextReaders.reduce((s, p) => s + p.totalPages, 0),
               totalBooksRead: nextReaders.reduce((s, p) => s + p.booksReadCount, 0),
               totalSessions: nextReaders.reduce((s, p) => s + p.totalSessions, 0),
@@ -703,21 +708,39 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     }
   };
 
-  // Nguồn chuẩn duy nhất cho Biểu đồ 7 ngày / 4 tuần & KPI "7 ngày qua" (đồng bộ 100% từ danh sách học sinh đã hợp nhất)
+  // Nguồn chuẩn duy nhất cho Biểu đồ 7 ngày / 6 tuần & KPI "7 ngày qua" (đồng bộ 100% từ danh sách học sinh đã hợp nhất)
   const syncedSystemCharts = useMemo(() => {
     if (Array.isArray(readers) && readers.length > 0) {
       return buildSystemReadingChartSeries(readers);
     }
     const fallbackDaily = summary?.dailySeries7Days || [];
-    const fallbackWeekly = summary?.weeklySeries4Weeks || [];
+    const fallbackWeekly4 = summary?.weeklySeries4Weeks || [];
+    const fallbackWeekly6 = summary?.weeklySeries6Weeks || fallbackWeekly4;
     return {
       dailySeries7Days: fallbackDaily,
-      weeklySeries4Weeks: fallbackWeekly,
+      weeklySeries4Weeks: fallbackWeekly4,
+      weeklySeries6Weeks: fallbackWeekly6,
       totalMinutes7Days: fallbackDaily.reduce((sum, d) => sum + (Number(d?.minutes) || 0), 0),
       totalSessions7Days: fallbackDaily.reduce((sum, d) => sum + (Number(d?.sessions) || 0), 0),
       totalPages7Days: fallbackDaily.reduce((sum, d) => sum + (Number(d?.pages) || 0), 0),
     };
   }, [readers, summary]);
+
+  const selectedProfileWeeklySeries6Weeks = useMemo(() => {
+    if (!selectedProfile) return [];
+    if (
+      Array.isArray(selectedProfile.weeklySeries6Weeks) &&
+      selectedProfile.weeklySeries6Weeks.length === 6
+    ) {
+      return selectedProfile.weeklySeries6Weeks;
+    }
+    return buildContinuousWeeksSeries(
+      selectedProfile.rawSessions || [],
+      new Date(),
+      selectedProfile.dailyHistory,
+      6
+    );
+  }, [selectedProfile]);
 
   const filteredReaders = useMemo(() => {
     if (!Array.isArray(readers) || readers.length === 0) return [];
@@ -1037,7 +1060,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
         </div>
       </div>
 
-      {/* System-wide Interactive Charts (7 Days & 4 Weeks) */}
+      {/* System-wide Interactive Charts (7 Days & 6 Weeks) */}
       {(summary || readers.length > 0) && (
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
@@ -1048,9 +1071,9 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
           </div>
           <InteractiveReadingChart
             dailySeries={syncedSystemCharts.dailySeries7Days}
-            weeklySeries={syncedSystemCharts.weeklySeries4Weeks}
+            weeklySeries={syncedSystemCharts.weeklySeries6Weeks}
             title="Biểu đồ Thời gian đọc Toàn hệ thống"
-            subtitle="Tổng hợp số phút đọc, số trang và số đầu sách của toàn bộ độc giả theo 7 ngày gần nhất và 4 tuần gần nhất"
+            subtitle="Tổng hợp số phút đọc, số trang và số đầu sách của toàn bộ độc giả theo 7 ngày gần nhất và 6 tuần gần nhất"
           />
           <details onToggle={(event) => setShowReadingDayAudit(event.currentTarget.open)} className="rounded-xl border border-stone-200 p-3 dark:border-stone-700">
             <summary className="cursor-pointer font-semibold">Đối soát phút đọc theo ngày</summary>
@@ -2003,9 +2026,9 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
               {detailTab === 'overview' && (
                 <InteractiveReadingChart
                   dailySeries={selectedProfile.dailySeries7Days}
-                  weeklySeries={selectedProfile.weeklySeries4Weeks}
+                  weeklySeries={selectedProfileWeeklySeries6Weeks}
                   title={`Biểu đồ Tiến trình Đọc sách của ${selectedProfile.name}`}
-                  subtitle="Thống kê chi tiết số phút đọc và số lượt đọc theo 7 Ngày gần nhất và 4 Tuần gần nhất"
+                  subtitle="Thống kê chi tiết số phút đọc và số lượt đọc theo 7 Ngày gần nhất và 6 Tuần gần nhất"
                 />
               )}
 

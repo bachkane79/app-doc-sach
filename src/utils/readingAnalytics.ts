@@ -210,6 +210,7 @@ export interface ReaderAnalyticsProfile {
   dailySeries7Days: DailyReadingDataPoint[];
   dailySeries: DailyReadingDataPoint[];
   weeklySeries4Weeks: WeeklyReadingDataPoint[];
+  weeklySeries6Weeks?: WeeklyReadingDataPoint[];
   weeklySeries: WeeklyReadingDataPoint[];
   booksReadList: BookReadRecord[];
   loanRecords: LoanBookRecord[];
@@ -234,6 +235,7 @@ export interface SystemReadingAnalyticsSummary {
   totalPaperVerifications: number;
   dailySeries7Days: DailyReadingDataPoint[];
   weeklySeries4Weeks: WeeklyReadingDataPoint[];
+  weeklySeries6Weeks?: WeeklyReadingDataPoint[];
   readerProfiles: ReaderAnalyticsProfile[];
   unassignedRecords: UnassignedReadingRecord[];
   rawSourcesDiagnostics: RawSourcesDiagnostics;
@@ -1771,17 +1773,20 @@ export function buildContinuous7DaysSeries(
   return result;
 }
 
-export function buildContinuous4WeeksSeries(
-  sessions: NormalizedReadingSession[],
-  referenceDate: Date = new Date(),
-  dailyHistory?: Record<string, number>
+function buildWeeklyBucketsFromDayAggregate(
+  baseDateIso: string,
+  weekCount: number,
+  getDayAggregate: (dateIso: string) => {
+    minutes: number;
+    pages: number;
+    sessions: number;
+    bookTitles: string[];
+  }
 ): WeeklyReadingDataPoint[] {
+  const safeWeekCount = Math.max(1, Math.round(weekCount) || 4);
   const result: WeeklyReadingDataPoint[] = [];
-  const baseDateIso = getVietnamDateKey(referenceDate);
-  const sessionsByDate = groupSessionsByVietnamDate(sessions);
-  const normalizedHistory = buildNormalizedDailyHistoryMap(dailyHistory);
 
-  for (let w = 3; w >= 0; w--) {
+  for (let w = safeWeekCount - 1; w >= 0; w--) {
     const endDateIso = shiftVietnamDateKey(baseDateIso, -w * 7);
     const startDateIso = shiftVietnamDateKey(endDateIso, -6);
 
@@ -1797,15 +1802,15 @@ export function buildContinuous4WeeksSeries(
 
     for (let offset = 0; offset < 7; offset++) {
       const dayIso = shiftVietnamDateKey(startDateIso, offset);
-      const dayAgg = computeSingleDayAggregateForUser(dayIso, sessionsByDate, normalizedHistory);
+      const dayAgg = getDayAggregate(dayIso);
       weekMinutes += dayAgg.minutes;
       weekPages += dayAgg.pages;
-      weekSessions += dayAgg.sessionsCount;
+      weekSessions += dayAgg.sessions;
       dayAgg.bookTitles.forEach((t) => weekBookTitlesSet.add(t));
     }
 
     const uniqueBooks = Array.from(weekBookTitlesSet);
-    const weekIndex = 4 - w;
+    const weekIndex = safeWeekCount - w;
     const weekLabel = w === 0 ? 'Tuần này' : `Tuần ${weekIndex}`;
     result.push({
       weekKey: weekLabel,
@@ -1823,6 +1828,35 @@ export function buildContinuous4WeeksSeries(
   }
 
   return result;
+}
+
+export function buildContinuousWeeksSeries(
+  sessions: NormalizedReadingSession[],
+  referenceDate: Date = new Date(),
+  dailyHistory?: Record<string, number>,
+  weekCount: number = 4
+): WeeklyReadingDataPoint[] {
+  const baseDateIso = getVietnamDateKey(referenceDate);
+  const sessionsByDate = groupSessionsByVietnamDate(sessions);
+  const normalizedHistory = buildNormalizedDailyHistoryMap(dailyHistory);
+
+  return buildWeeklyBucketsFromDayAggregate(baseDateIso, weekCount, (dayIso) => {
+    const dayAgg = computeSingleDayAggregateForUser(dayIso, sessionsByDate, normalizedHistory);
+    return {
+      minutes: dayAgg.minutes,
+      pages: dayAgg.pages,
+      sessions: dayAgg.sessionsCount,
+      bookTitles: dayAgg.bookTitles,
+    };
+  });
+}
+
+export function buildContinuous4WeeksSeries(
+  sessions: NormalizedReadingSession[],
+  referenceDate: Date = new Date(),
+  dailyHistory?: Record<string, number>
+): WeeklyReadingDataPoint[] {
+  return buildContinuousWeeksSeries(sessions, referenceDate, dailyHistory, 4);
 }
 
 /**
@@ -1852,10 +1886,12 @@ export function getReadingDayAudit(profiles: ReaderAnalyticsProfile[], dateIso: 
 
 export function buildSystemReadingChartSeries(
   readerProfiles: ReaderAnalyticsProfile[],
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  weekCount: number = 6
 ): {
   dailySeries7Days: DailyReadingDataPoint[];
   weeklySeries4Weeks: WeeklyReadingDataPoint[];
+  weeklySeries6Weeks: WeeklyReadingDataPoint[];
   totalMinutes7Days: number;
   totalSessions7Days: number;
   totalPages7Days: number;
@@ -1944,48 +1980,16 @@ export function buildSystemReadingChartSeries(
     });
   }
 
-  // 2. Biểu đồ 4 tuần gần nhất (mỗi tuần = tổng chính xác 7 ngày tương ứng, Tuần này khớp 100% với 7 ngày gần nhất)
-  const weeklySeries4Weeks: WeeklyReadingDataPoint[] = [];
-  for (let w = 3; w >= 0; w--) {
-    const endDateIso = shiftVietnamDateKey(baseDateIso, -w * 7);
-    const startDateIso = shiftVietnamDateKey(endDateIso, -6);
-
-    const [, sMonth, sDay] = startDateIso.split('-');
-    const [, eMonth, eDay] = endDateIso.split('-');
-    const startShort = `${sDay}/${sMonth}`;
-    const endShort = `${eDay}/${eMonth}`;
-
-    let weekMinutes = 0;
-    let weekPages = 0;
-    let weekSessions = 0;
-    const weekBookTitlesSet = new Set<string>();
-
-    for (let offset = 0; offset < 7; offset++) {
-      const dayIso = shiftVietnamDateKey(startDateIso, offset);
-      const dayAgg = getSystemDayAggregate(dayIso);
-      weekMinutes += dayAgg.minutes;
-      weekPages += dayAgg.pages;
-      weekSessions += dayAgg.sessions;
-      dayAgg.bookTitles.forEach((t) => weekBookTitlesSet.add(t));
-    }
-
-    const uniqueBooks = Array.from(weekBookTitlesSet);
-    const weekIndex = 4 - w;
-    const weekLabel = w === 0 ? 'Tuần này' : `Tuần ${weekIndex}`;
-    weeklySeries4Weeks.push({
-      weekKey: weekLabel,
-      label: `${weekLabel} (${startShort}-${endShort})`,
-      dateRangeLabel: `${startShort} - ${endShort}`,
-      startDateIso,
-      endDateIso,
-      minutes: weekMinutes,
-      pages: weekPages,
-      booksCount: uniqueBooks.length || (weekMinutes > 0 ? 1 : 0),
-      sessions: weekSessions,
-      sessionsCount: weekSessions,
-      bookTitles: uniqueBooks,
-    });
-  }
+  // 2. Biểu đồ theo tuần (mặc định 6 tuần gần nhất cho Admin, mỗi tuần = tổng chính xác 7 ngày tương ứng)
+  const weeklySeries6Weeks = buildWeeklyBucketsFromDayAggregate(
+    baseDateIso,
+    weekCount,
+    getSystemDayAggregate
+  );
+  const weeklySeries4Weeks =
+    weekCount === 4
+      ? weeklySeries6Weeks
+      : buildWeeklyBucketsFromDayAggregate(baseDateIso, 4, getSystemDayAggregate);
 
   const totalMinutes7Days = dailySeries7Days.reduce((sum, d) => sum + d.minutes, 0);
   const totalSessions7Days = dailySeries7Days.reduce((sum, d) => sum + d.sessions, 0);
@@ -1994,6 +1998,7 @@ export function buildSystemReadingChartSeries(
   return {
     dailySeries7Days,
     weeklySeries4Weeks,
+    weeklySeries6Weeks,
     totalMinutes7Days,
     totalSessions7Days,
     totalPages7Days,
@@ -3324,9 +3329,10 @@ export function aggregateUserReadingAnalytics(params: {
     fallbackStreak: fallbackStoredStreak,
   });
 
-  // Xây dựng biểu đồ cá nhân 7 ngày & 4 tuần SAU KHI đã hoàn thiện đầy đủ mergedDailyHistory
+  // Xây dựng biểu đồ cá nhân 7 ngày, 4 tuần & 6 tuần SAU KHI đã hoàn thiện đầy đủ mergedDailyHistory
   const dailySeries7Days = buildContinuous7DaysSeries(allSessions, new Date(), mergedDailyHistory);
   const weeklySeries4Weeks = buildContinuous4WeeksSeries(allSessions, new Date(), mergedDailyHistory);
+  const weeklySeries6Weeks = buildContinuousWeeksSeries(allSessions, new Date(), mergedDailyHistory, 6);
   const minutesThisWeek = dailySeries7Days.reduce((sum, d) => sum + d.minutes, 0);
 
   const uniqueDatesDesc = Array.from(
@@ -3373,6 +3379,7 @@ export function aggregateUserReadingAnalytics(params: {
     dailySeries7Days,
     dailySeries: dailySeries7Days,
     weeklySeries4Weeks,
+    weeklySeries6Weeks,
     weeklySeries: weeklySeries4Weeks,
     booksReadList,
     loanRecords,
@@ -5150,10 +5157,11 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 
   diagnostics.unassignedRecordsCount = unassignedRecords.length;
 
-  // Tổng hợp Biểu đồ 7 ngày & 4 tuần Toàn hệ thống trực tiếp từ dữ liệu ĐÃ HỢP NHẤT của từng học sinh
+  // Tổng hợp Biểu đồ 7 ngày & 6 tuần Toàn hệ thống trực tiếp từ dữ liệu ĐÃ HỢP NHẤT của từng học sinh
   const systemCharts = buildSystemReadingChartSeries(readerProfiles);
   const systemDaily7Days = systemCharts.dailySeries7Days;
   const systemWeekly4Weeks = systemCharts.weeklySeries4Weeks;
+  const systemWeekly6Weeks = systemCharts.weeklySeries6Weeks;
 
   const totalMinutesAllTime = readerProfiles.reduce((sum, p) => sum + p.totalMinutes, 0);
   const totalMinutes7Days = systemCharts.totalMinutes7Days;
@@ -5179,6 +5187,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
     totalPaperVerifications,
     dailySeries7Days: systemDaily7Days,
     weeklySeries4Weeks: systemWeekly4Weeks,
+    weeklySeries6Weeks: systemWeekly6Weeks,
     readerProfiles,
     unassignedRecords,
     rawSourcesDiagnostics: diagnostics,
@@ -5719,6 +5728,12 @@ export function recalculateReaderProfileFromDeduplicatedSessions(
     new Date(),
     mergedDailyHistory
   );
+  const nextWeekly6Weeks = buildContinuousWeeksSeries(
+    deduplicatedSessions,
+    new Date(),
+    mergedDailyHistory,
+    6
+  );
   const minutesThisWeek = nextDaily7Days.reduce((sum, d) => sum + d.minutes, 0);
 
   const allActiveDatesSet = new Set<string>();
@@ -5790,6 +5805,7 @@ export function recalculateReaderProfileFromDeduplicatedSessions(
     dailySeries7Days: nextDaily7Days,
     dailySeries: nextDaily7Days,
     weeklySeries4Weeks: nextWeekly4Weeks,
+    weeklySeries6Weeks: nextWeekly6Weeks,
     weeklySeries: nextWeekly4Weeks,
   };
 

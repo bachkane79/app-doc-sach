@@ -131,6 +131,8 @@ export const InteractiveReadingChart: React.FC<InteractiveReadingChartProps> = (
     }));
   }, [period, dailySeries, weeklySeries]);
 
+  const weeklyPeriodLabel = `${Array.isArray(weeklySeries) && weeklySeries.length > 0 ? weeklySeries.length : 4} tuần`;
+
   const periodTotalMinutes = useMemo(
     () => safeData.reduce((acc, cur) => acc + cur.minutes, 0),
     [safeData]
@@ -180,7 +182,7 @@ export const InteractiveReadingChart: React.FC<InteractiveReadingChartProps> = (
                     : 'text-stone-600 dark:text-slate-300 hover:text-stone-900'
                 }`}
               >
-                Theo Tuần (4 tuần)
+                Theo Tuần ({weeklyPeriodLabel})
               </button>
             </div>
 
@@ -219,7 +221,7 @@ export const InteractiveReadingChart: React.FC<InteractiveReadingChartProps> = (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
           <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/60 dark:border-emerald-800/50 flex items-center justify-between">
             <span className="text-[11px] font-semibold text-stone-600 dark:text-slate-300">
-              Tổng phút ({period === '7days' ? '7 ngày' : '4 tuần'}):
+              Tổng phút ({period === '7days' ? '7 ngày' : weeklyPeriodLabel}):
             </span>
             <span className="text-xs sm:text-sm font-extrabold text-[#1B4332] dark:text-emerald-300 tabular-nums">
               {periodTotalMinutes} phút
@@ -227,7 +229,7 @@ export const InteractiveReadingChart: React.FC<InteractiveReadingChartProps> = (
           </div>
           <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-800/50 flex items-center justify-between">
             <span className="text-[11px] font-semibold text-stone-600 dark:text-slate-300">
-              Số lượt đọc ({period === '7days' ? '7 ngày' : '4 tuần'}):
+              Số lượt đọc ({period === '7days' ? '7 ngày' : weeklyPeriodLabel}):
             </span>
             <span className="text-xs sm:text-sm font-extrabold text-amber-800 dark:text-amber-300 tabular-nums">
               {periodTotalSessions} lượt

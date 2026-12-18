@@ -160,3 +160,55 @@ assert.equal(auditRows[0].sessions.length, 1);
 assert.equal(auditRows[1].minutes, 18);
 assert.equal(auditRows[1].sessions.length, 0);
 console.log("PASS: undated data cannot inflate today, and dated profile history does not fabricate sessions.");
+
+const weeklyHelpers = analyticsSource.slice(
+  analyticsSource.indexOf("function buildWeeklyBucketsFromDayAggregate("),
+  analyticsSource.indexOf("export function getReadingDayAudit("),
+).replaceAll("export function", "function");
+const systemChartSource = analyticsSource.slice(
+  analyticsSource.indexOf("export function buildSystemReadingChartSeries("),
+  analyticsSource.indexOf("// HÀM ĐỐI CHIẾU ĐA KHÓA LINH HOẠT"),
+).replaceAll("export function", "function");
+const shiftDateIso = (dateIso, deltaDays) => {
+  const [y, m, d] = dateIso.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+};
+const weeklyChart = evaluate(chartHelpers + weeklyHelpers + systemChartSource, {
+  toSafeStr: (value) => String(value ?? ""),
+  normalizeToVietnamDateIso: (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") ? value : "",
+  getVietnamDateKey: (ref) => ref instanceof Date ? ref.toISOString().slice(0, 10) : String(ref || "2026-12-18"),
+  shiftVietnamDateKey: shiftDateIso,
+  formatDayChartLabel: (d) => ({ label: d, shortDate: d, fullDateLabel: d }),
+  sanitizeDailyHistoryMinutes: (value) => Number(value) || 0,
+  sanitizeSessionMinutes: (value) => Number(value) || 0,
+  sanitizeSessionPages: (value) => Number(value) || 0,
+});
+const refDate = new Date("2026-12-18T12:00:00Z");
+const week1Date = shiftDateIso("2026-12-18", -35); // oldest of 6 weeks (w = 5)
+const week6Date = "2026-12-18"; // current week (w = 0)
+const readerProfiles = [
+  {
+    uid: "u1",
+    name: "Reader 1",
+    rawSessions: [
+      { id: "s1", dateIso: week1Date, minutes: 25, pagesRead: 20, bookTitle: "Book A" },
+      { id: "s2", dateIso: week6Date, minutes: 40, pagesRead: 35, bookTitle: "Book B" },
+    ],
+    dailyHistory: { [week1Date]: 25, [week6Date]: 40 },
+  },
+];
+const sysSeries = weeklyChart.buildSystemReadingChartSeries(readerProfiles, refDate);
+assert.equal(sysSeries.weeklySeries6Weeks.length, 6);
+assert.equal(sysSeries.weeklySeries4Weeks.length, 4);
+assert.equal(sysSeries.weeklySeries6Weeks[0].weekKey, "Tuần 1");
+assert.equal(sysSeries.weeklySeries6Weeks[0].minutes, 25);
+assert.equal(sysSeries.weeklySeries6Weeks[5].weekKey, "Tuần này");
+assert.equal(sysSeries.weeklySeries6Weeks[5].minutes, 40);
+const userSeries6 = weeklyChart.buildContinuousWeeksSeries(readerProfiles[0].rawSessions, refDate, readerProfiles[0].dailyHistory, 6);
+const userSeries4 = weeklyChart.buildContinuous4WeeksSeries(readerProfiles[0].rawSessions, refDate, readerProfiles[0].dailyHistory);
+assert.equal(userSeries6.length, 6);
+assert.equal(userSeries6[0].minutes, 25);
+assert.equal(userSeries4.length, 4);
+assert.equal(userSeries4[0].weekKey, "Tuần 1");
+assert.equal(userSeries4[0].minutes, 0);
+console.log("PASS: admin chart series expose 6 weeks cleanly while preserving 4-week reader series.");
