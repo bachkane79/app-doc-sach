@@ -62,7 +62,8 @@ import {
   markSessionMinutesCredited,
 } from "./utils/readingTimerStorage";
 import { useAuth, ADMIN_EMAIL, isEmailSystemAdmin } from "./contexts/AuthContext";
-import { AuthModal } from "./components/AuthModal";
+import { AuthModal, LoginCard } from "./components/AuthModal";
+import { APP_ADMIN_ONLY } from "./utils/appAccess";
 import {
   deleteStudentReadingJournal,
   flushPendingReadingJournalsToServer,
@@ -1539,6 +1540,7 @@ function AppContent() {
   );
 
   const [currentTab, setCurrentTab] = useState<NavTab>(() => {
+    if (APP_ADMIN_ONLY) return "admin";
     try {
       const savedTab =
         typeof window !== "undefined" && window.sessionStorage
@@ -6769,9 +6771,14 @@ function AppContent() {
 }
 
 export default function App() {
+  const { user, isLoading } = useAuth();
   return (
     <AppErrorBoundary>
-      <AppContent />
+      {APP_ADMIN_ONLY && (isLoading || user?.role !== "admin") ? (
+        <main className="min-h-[100dvh] bg-stone-50 dark:bg-slate-950 flex items-center justify-center p-4">
+          {isLoading ? <LazyViewFallback label="Đang xác minh quyền quản trị..." /> : <LoginCard />}
+        </main>
+      ) : <AppContent />}
     </AppErrorBoundary>
   );
 }

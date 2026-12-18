@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { Request, Response } from "express";
+import { APP_ADMIN_ONLY, APP_ADMIN_ONLY_MESSAGE } from "../../src/utils/appAccess.ts";
 
 export type UserRole = "admin" | "reader" | "guest";
 
@@ -54,6 +55,24 @@ const USERS_FILE = path.join(DATA_DIR, "users.json");
 const PROGRESS_FILE = path.join(DATA_DIR, "user_reading_progress.json");
 const TOKEN_SECRET =
   process.env.AUTH_TOKEN_SECRET || crypto.randomBytes(32).toString("hex");
+const SESSION_COOKIE = "readplus_admin_session";
+
+function sessionCookieOptions(req: Request) {
+  return { httpOnly: true, secure: req.secure, sameSite: "strict" as const, path: "/" };
+}
+
+function setAdminSessionCookie(req: Request, res: Response, token: string) {
+  res.cookie(SESSION_COOKIE, token, {
+    ...sessionCookieOptions(req),
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  });
+}
+
+function cookieSessionToken(req: Request): string {
+  const cookie = (req.headers.cookie || "").split(";").map(value => value.trim())
+    .find(value => value.startsWith(`${SESSION_COOKIE}=`));
+  return cookie?.slice(SESSION_COOKIE.length + 1) || "";
+}
 
 export const DEFAULT_ADMIN_EMAIL = "doanthanhsang26@gmail.com";
 export const OWNER_ADMIN_EMAIL = "doanthanhsang26@gmail.com";
@@ -269,7 +288,7 @@ export async function extractAuthenticatedUser(req: Request): Promise<StoredUser
     const authHeader = req.headers.authorization || "";
     const token = authHeader.startsWith("Bearer ")
       ? authHeader.slice(7).trim()
-      : String(req.headers["x-auth-token"] || "").trim();
+      : String(req.headers["x-auth-token"] || "").trim() || cookieSessionToken(req);
 
     if (token) {
       const decoded = verifySessionToken(token);
@@ -320,6 +339,7 @@ export function registerAuthRoutes(app: any): void {
 
   // 1. POST /api/auth/register
   app.post("/api/auth/register", asyncRoute(async (req: Request, res: Response) => {
+    if (APP_ADMIN_ONLY) return res.status(403).json({ success: false, error: APP_ADMIN_ONLY_MESSAGE });
     try {
       const { name, email, password, avatar, dailyReadingGoalMinutes, preferredTheme } = req.body || {};
       const cleanEmail = String(email || "").toLowerCase().trim();
@@ -445,11 +465,16 @@ export function registerAuthRoutes(app: any): void {
         user.role = "admin";
       }
 
+      if (APP_ADMIN_ONLY && user.role !== "admin") {
+        return res.status(403).json({ success: false, error: APP_ADMIN_ONLY_MESSAGE });
+      }
+
       user.lastLoginAt = new Date().toISOString();
       users[userIdx] = user;
       (await saveUsers(users));
 
       const token = createSessionToken(user);
+      if (user.role === "admin") setAdminSessionCookie(req, res, token);
       return res.json({
         success: true,
         token,
@@ -485,7 +510,9 @@ export function registerAuthRoutes(app: any): void {
     user.mustChangePassword = false;
     bumpPasswordVersion(user);
     await saveUsers(users);
-    return res.json({ success: true, token: createSessionToken(user), user: toPublicUser(user) });
+    const token = createSessionToken(user);
+    if (user.role === "admin") setAdminSessionCookie(req, res, token);
+    return res.json({ success: true, token, user: toPublicUser(user) });
   }));
 
   // 3. GET /api/auth/me
@@ -498,12 +525,20 @@ export function registerAuthRoutes(app: any): void {
       });
     }
     const progress = (await loadUserReadingProgress())[user.id] || {};
+    const bearerToken = req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.slice(7).trim() : "";
+    if (user.role === "admin" && bearerToken) setAdminSessionCookie(req, res, bearerToken);
     return res.json({
       success: true,
       user: toPublicUser(user),
       readingProgress: progress,
     });
   }));
+
+  app.post("/api/auth/logout", (req: Request, res: Response) => {
+    res.clearCookie(SESSION_COOKIE, sessionCookieOptions(req));
+    return res.json({ success: true });
+  });
 
   app.post("/api/auth/change-password", asyncRoute(async (req: Request,res: Response) => {
     const authenticated = await extractAuthenticatedUser(req);
@@ -518,7 +553,9 @@ export function registerAuthRoutes(app: any): void {
     user.mustChangePassword=false;
     bumpPasswordVersion(user);
     await saveUsers(users);
-    return res.json({success:true,token:createSessionToken(user),user:toPublicUser(user)});
+    const token = createSessionToken(user);
+    if (user.role === "admin") setAdminSessionCookie(req, res, token);
+    return res.json({success:true,token,user:toPublicUser(user)});
   }));
 
   // 4. POST /api/auth/profile

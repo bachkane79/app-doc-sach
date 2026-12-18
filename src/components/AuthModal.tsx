@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { useAuth } from "../contexts/AuthContext";
+import { APP_ADMIN_ONLY, APP_ADMIN_ONLY_MESSAGE } from "../utils/appAccess";
 import {
   BookOpen,
   ShieldCheck,
@@ -462,12 +463,12 @@ export const LoginCard: React.FC<AuthCardProps> = ({
             <h2 className="font-serif font-bold text-xl sm:text-2xl text-stone-900 dark:text-white leading-tight">
               {isAuthenticated
                 ? "Hồ sơ cá nhân & Cài đặt tài khoản"
-                : "Chào mừng đến Không Gian Đọc READ+"}
+                : APP_ADMIN_ONLY ? "READ+ đã khóa truy cập" : "Chào mừng đến Không Gian Đọc READ+"}
             </h2>
             <p className="text-xs text-stone-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
               {isAuthenticated
                 ? `Xin chào ${user?.name || "Độc giả"}! Quản lý ảnh đại diện, tên hiển thị, mật khẩu và mục tiêu đọc sách đồng bộ trên mọi thiết bị.`
-                : "Đồng bộ tủ sách cá nhân, tiến độ đọc, nhật ký suy ngẫm và phân quyền quản trị trên mọi thiết bị."}
+                : APP_ADMIN_ONLY ? APP_ADMIN_ONLY_MESSAGE : "Đồng bộ tủ sách cá nhân, tiến độ đọc, nhật ký suy ngẫm và phân quyền quản trị trên mọi thiết bị."}
             </p>
           </div>
         </div>
@@ -980,7 +981,7 @@ export const LoginCard: React.FC<AuthCardProps> = ({
              =================================================================== */
           <div className="space-y-4">
             {/* Smooth Animated Tab Switcher */}
-            <div className="grid grid-cols-2 p-1 rounded-2xl bg-stone-100 dark:bg-slate-800/90 border border-stone-200/70 dark:border-slate-700/70 relative">
+            {!APP_ADMIN_ONLY && <div className="grid grid-cols-2 p-1 rounded-2xl bg-stone-100 dark:bg-slate-800/90 border border-stone-200/70 dark:border-slate-700/70 relative">
               <button
                 type="button"
                 id="auth-tab-login-btn"
@@ -1028,7 +1029,7 @@ export const LoginCard: React.FC<AuthCardProps> = ({
                 )}
                 <span>Đăng ký tài khoản</span>
               </button>
-            </div>
+            </div>}
 
             {/* Animated Forms: Login vs Register */}
             <AnimatePresence mode="wait">
@@ -1285,7 +1286,7 @@ export const LoginCard: React.FC<AuthCardProps> = ({
             </AnimatePresence>
 
             {/* 1-Click Guest Mode & OAuth Options */}
-            <div className="pt-2 border-t border-stone-200/80 dark:border-slate-800 space-y-2.5">
+            {!APP_ADMIN_ONLY && <div className="pt-2 border-t border-stone-200/80 dark:border-slate-800 space-y-2.5">
               <button
                 type="button"
                 id="continue-as-guest-btn"
@@ -1297,7 +1298,7 @@ export const LoginCard: React.FC<AuthCardProps> = ({
               </button>
 
 
-            </div>
+            </div>}
           </div>
         )}
       </div>

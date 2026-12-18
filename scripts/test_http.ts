@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createSessionToken, loadUsers } from "../server/auth/authService.ts";
+import { createSessionToken, loadUsers, isUsingDefaultPassword, SHARED_DEFAULT_PASSWORD } from "../server/auth/authService.ts";
+import { APP_ADMIN_ONLY } from "../src/utils/appAccess.ts";
 import { pool } from "../src/db/index.ts";
 
 const base = process.env.READPLUS_TEST_URL || "http://localhost:3000";
@@ -19,7 +20,43 @@ async function request(path: string, body?: unknown, token?: string) {
   return { status: response.status, data: await response.json() };
 }
 
-try {
+if (APP_ADMIN_ONLY) {
+  try {
+    const users = await loadUsers();
+    const admin = users.find(user => user.role === "admin" && !user.isBanned)!;
+    const reader = users.find(user => user.role === "reader" && !user.isBanned)!;
+    const adminToken = createSessionToken(admin);
+    const readerToken = createSessionToken(reader);
+    assert.equal((await request("/api/health")).status, 200);
+    assert.equal((await request("/api/auth/register", { name: "Smoke Test", email, password })).status, 403);
+    const defaultReader = users.find(user => user.role === "reader" && !user.isBanned && isUsingDefaultPassword(user));
+    if (defaultReader) {
+      const login = await request("/api/auth/login", { email: defaultReader.email, password: SHARED_DEFAULT_PASSWORD });
+      assert.equal(login.status, 403);
+      assert.equal(login.data.token, undefined);
+    }
+    for (const path of ["/api/auth/me", "/api/books/uploaded", "/api/db/reading-sessions", "/books/so-do.pdf", "/sample_vietnamese_doc.pdf"]) {
+      assert.equal((await fetch(base + path)).status, 401, path);
+      assert.equal((await fetch(base + path, { headers: { Authorization: `Bearer ${readerToken}` } })).status, 403, path);
+    }
+    const me = await fetch(base + "/api/auth/me", { headers: { Authorization: `Bearer ${adminToken}` } });
+    assert.equal(me.status, 200);
+    assert.equal((await me.json()).user.role, "admin");
+    const cookie = me.headers.get("set-cookie") || "";
+    assert.match(cookie, /HttpOnly/i);
+    assert.match(cookie, /SameSite=Strict/i);
+    const cookieHeader = cookie.split(";")[0];
+    assert.equal((await fetch(base + "/api/books/uploaded", { headers: { Cookie: cookieHeader } })).status, 200);
+    const pdf = await fetch(base + "/books/so-do.pdf", { headers: { Cookie: cookieHeader, Range: "bytes=0-4" } });
+    assert.equal(pdf.status, 206);
+    assert.equal(await pdf.text(), "%PDF-");
+    const logout = await fetch(base + "/api/auth/logout", { method: "POST", headers: { Cookie: cookieHeader } });
+    assert.match(logout.headers.get("set-cookie") || "", /Expires=Thu, 01 Jan 1970/i);
+    console.log("PASS: admin-only access, existing reader sessions, registration, admin cookie and protected PDFs.");
+  } finally {
+    await pool.end();
+  }
+} else try {
   const registered = await request("/api/auth/register", { name: "Readplus Smoke Test", email, password });
   assert.equal(registered.status, 201);
   uid = registered.data.user.id;

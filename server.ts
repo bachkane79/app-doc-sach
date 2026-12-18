@@ -1,4 +1,5 @@
 import { resolveRequestUser } from "./src/middleware/auth.ts";
+import { APP_ADMIN_ONLY, APP_ADMIN_ONLY_MESSAGE } from "./src/utils/appAccess.ts";
 import { getFile, putFile, deleteFile, pdfFileKey } from "./server/storage/fileStore.ts";
 import { sendStoredFile } from "./server/storage/sendFile.ts";
 import { asyncRoute } from "./server/http.ts";
@@ -203,6 +204,32 @@ app.use(
 );
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
 app.use(express.raw({ type: ["application/pdf", "application/octet-stream"], limit: "100mb" }));
+
+const requireAppAdmin: express.RequestHandler = async (req, res, next) => {
+  if (!APP_ADMIN_ONLY) return next();
+  res.set({ "Cache-Control": "private, no-store", "Netlify-CDN-Cache-Control": "no-store" });
+  try {
+    const user = await resolveRequestUser(req);
+    if (user?.isAdmin) return next();
+    res.status(user ? 403 : 401).json({ error: APP_ADMIN_ONLY_MESSAGE, code: "APP_ADMIN_ONLY" });
+  } catch (error) {
+    next(error);
+  }
+};
+
+app.use("/api", (req, res, next) => {
+  if (
+    (req.method === "POST" && ["/auth/login", "/auth/logout", "/auth/register"].includes(req.path)) ||
+    (req.method === "GET" && req.path === "/health")
+  ) return next();
+  return requireAppAdmin(req, res, next);
+});
+
+// These PDFs must pass the same permission check as the reading APIs.
+app.get(["/books/so-do.pdf", "/books/tat-den.pdf", "/sample_vietnamese_doc.pdf"], requireAppAdmin, (req, res) => {
+  res.set({ "Cache-Control": "private, no-store", "Netlify-CDN-Cache-Control": "no-store" });
+  res.sendFile(path.resolve("public", req.path.slice(1)));
+});
 
 // Tích hợp API Cơ sở dữ liệu Cloud SQL (PostgreSQL) & Quản trị thư viện
 app.use("/api/db", sqlDbRouter);

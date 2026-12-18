@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { sqlApiClient } from "../services/sqlApiClient";
 import { safeGetStorageItem, safeSetStorageItem, safeRemoveStorageItem, safeParseJson } from "../utils/safeStorage";
+import { APP_ADMIN_ONLY, APP_ADMIN_ONLY_MESSAGE } from "../utils/appAccess";
 export const ADMIN_EMAIL = "doanthanhsang26@gmail.com";
 export const DEFAULT_ADMIN_EMAIL = "admin@readplus.vn";
 export const SECONDARY_ADMIN_EMAIL = "admin2@readplus.vn";
@@ -141,6 +142,7 @@ export const AuthProvider: React.FC<{children:React.ReactNode}> = ({children}) =
   const openLoginModal = useCallback(()=>{setAuthError(null);setAuthNotice(null);setIsLoginModalOpen(true);},[]);
   const apply = useCallback(async (raw:any,newToken:string|null) => {
     const profile=normalizeProfile(raw);
+    if (APP_ADMIN_ONLY && (profile.role !== "admin" || !newToken)) throw new Error(APP_ADMIN_ONLY_MESSAGE);
     persist(profile,newToken);setToken(newToken);setUser(profile);setAuthError(null);setIsLoginModalOpen(false);
     setReadingProgressMap({});
     if(profile.role !== "guest") {
@@ -158,16 +160,28 @@ export const AuthProvider: React.FC<{children:React.ReactNode}> = ({children}) =
     safeRemoveStorageItem("readplus_firebase_local_accounts_v1"); // Remove legacy plaintext password caches.
     const restore=async()=>{
       const saved=safeGetStorageItem(STORAGE_KEY_AUTH_TOKEN);
-      if(!saved || saved.split(".").length !== 2) { clearSession(); if(!cancelled)setIsLoading(false); return; }
+      if(!saved || saved.split(".").length !== 2) {
+        clearSession();
+        if (APP_ADMIN_ONLY) await authRequest("/api/auth/logout",{}).catch(()=>{});
+        if(!cancelled)setIsLoading(false); return;
+      }
       try {
         const data=await authRequest("/api/auth/me");
         if(cancelled)return;
-        const profile=normalizeProfile(data.user);persist(profile,saved);setUser(profile);setToken(saved);
-        const progress=await sqlApiClient.listReadingProgress(profile.uid);
+        const profile=normalizeProfile(data.user);
+        if (APP_ADMIN_ONLY && profile.role !== "admin") throw Object.assign(new Error(APP_ADMIN_ONLY_MESSAGE), {status:403});
+        persist(profile,saved);setUser(profile);setToken(saved);
+        const progress=await sqlApiClient.listReadingProgress(profile.uid).catch(()=>[]);
         if(!cancelled)setReadingProgressMap(Object.fromEntries(progress.map(item=>[String(item.bookId),item as unknown as ReadingProgressRecord])));
       } catch(error:any) {
         if(cancelled)return;
-        if(error.status === 401 || error.status === 403) clearSession();
+        if(error.status === 401 || error.status === 403 || APP_ADMIN_ONLY) {
+          clearSession();
+          if (APP_ADMIN_ONLY) {
+            setAuthError(error.message);
+            await authRequest("/api/auth/logout",{}).catch(()=>{});
+          }
+        }
         else {
           const cached=safeParseJson<any>(safeGetStorageItem(STORAGE_KEY_CURRENT_USER),null);
           if(cached?.provider === "email") {setUser(normalizeProfile(cached));setToken(saved);}
@@ -192,8 +206,16 @@ export const AuthProvider: React.FC<{children:React.ReactNode}> = ({children}) =
     catch(error:any){setAuthError(error.message);return {success:false,error:error.message};}
     finally{setIsAuthProcessing(null);}
   },[apply]);
-  const signOut = useCallback(async()=>{clearSession();setUser(null);setToken(null);setReadingProgressMap({});setAuthNotice(null);setAuthError(null);setAuthStatusBanner(null);},[]);
-  const loginAsGuest = useCallback(async()=>{await apply({id:"guest",name:"Khách",role:"guest",provider:"guest"},null);return true;},[apply]);
+  const signOut = useCallback(async()=>{
+    if (APP_ADMIN_ONLY) setIsLoading(true);
+    clearSession();setUser(null);setToken(null);setReadingProgressMap({});setAuthNotice(null);setAuthError(null);setAuthStatusBanner(null);
+    await authRequest("/api/auth/logout",{}).catch(()=>{});
+    if (APP_ADMIN_ONLY) setIsLoading(false);
+  },[]);
+  const loginAsGuest = useCallback(async()=>{
+    if (APP_ADMIN_ONLY) { setAuthError(APP_ADMIN_ONLY_MESSAGE); return false; }
+    await apply({id:"guest",name:"Khách",role:"guest",provider:"guest"},null);return true;
+  },[apply]);
   const requirePasswordLogin = useCallback(async()=>{openLoginModal();return false;},[openLoginModal]);
   const updateProfile = useCallback(async(params:Parameters<AuthContextType["updateProfile"]>[0])=>{
     if(!user)return {success:false,error:"Chưa đăng nhập."};

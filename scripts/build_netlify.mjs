@@ -1,5 +1,7 @@
 import { build } from "esbuild";
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir, rm } from "node:fs/promises";
+// PDFs are served by the authenticated application server, never by the public CDN.
+await Promise.all(["dist/books/so-do.pdf", "dist/books/tat-den.pdf", "dist/sample_vietnamese_doc.pdf"].map(file => rm(file, { force: true })));
 await mkdir("netlify/server", { recursive: true });
 await build({
   entryPoints: ["server/netlifyEntry.ts"], outfile: "netlify/server/index.mjs",
