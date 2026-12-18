@@ -2015,6 +2015,15 @@ function AppContent() {
 
       // C. Hợp nhất dữ liệu thông minh
       setKhktRegistrations((prev) => {
+        if (hasAdminAccess && (firestoreReachable || serverReachable)) {
+          const authoritative = mergeKhktRegistrationsList(
+            [firestoreReachable ? firestoreList : serverList],
+            new Set<string>()
+          );
+          safeSetLocalStorage("readplus_khkt_registrations", JSON.stringify(authoritative));
+          safeSetLocalStorage("readplus_khkt_registrations_v1", JSON.stringify(authoritative));
+          return authoritative;
+        }
         const rawLocal =
           safeGetLocalStorage("readplus_khkt_registrations") ||
           safeGetLocalStorage("readplus_khkt_registrations_v1");

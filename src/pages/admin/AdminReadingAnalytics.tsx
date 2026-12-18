@@ -384,7 +384,7 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
       setSelectedProfile((prev) => {
         if (!prev) return null;
         const updated = finalReaders.find((r) => r.uid === prev.uid);
-        return updated || prev;
+        return updated || null;
       });
       setAllReadingJournals(getCachedReadingJournals());
       void fetchAllReadingJournalsOnce()
@@ -434,6 +434,13 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     if (!user) return;
     hasAutoLoadedRef.current = true;
     void loadSystemAnalytics(false);
+  }, [user, loadSystemAnalytics]);
+
+  useEffect(() => {
+    if (!user) return;
+    const refreshOnFocus = () => { void loadSystemAnalytics(true); };
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
   }, [user, loadSystemAnalytics]);
 
   // Each load reads the full system snapshot. Refresh only on opening the page,
@@ -742,6 +749,9 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
     );
   }, [selectedProfile]);
 
+  const overviewReaders = readers.filter((reader) => reader.role !== 'admin');
+  const overviewAdmins = readers.length - overviewReaders.length;
+
   const filteredReaders = useMemo(() => {
     if (!Array.isArray(readers) || readers.length === 0) return [];
     const q = toSafeStr(searchQuery).toLowerCase();
@@ -979,13 +989,13 @@ export const AdminReadingAnalytics: React.FC<AdminReadingAnalyticsProps> = ({
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-stone-200/80 dark:border-slate-800 shadow-xs">
           <div className="flex items-center gap-1.5 text-stone-500 dark:text-slate-400 text-[11px] font-bold uppercase">
             <Users className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Tổng độc giả</span>
+            <span>Tổng học sinh & độc giả</span>
           </div>
           <p className="mt-1.5 text-xl sm:text-2xl font-black text-stone-900 dark:text-white">
-            {summary?.totalReaders ?? 0}
+            {summary ? overviewReaders.length : '—'}
           </p>
           <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
-            {summary?.activeReaders7Days ?? 0} độc giả có dữ liệu đọc
+            {overviewReaders.filter((reader) => reader.totalMinutes > 0 || reader.booksReadCount > 0).length} có dữ liệu đọc · {overviewAdmins} quản trị viên
           </span>
         </div>
 

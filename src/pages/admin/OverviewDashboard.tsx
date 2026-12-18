@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   ResponsiveContainer,
   BarChart,
@@ -16,14 +16,16 @@ import {
   BookOpen,
   Upload,
   Bell,
-  TrendingUp,
   RefreshCw,
   BarChart3,
   Activity,
 } from "lucide-react";
+import type { Book } from "../../types";
+import { fetchAndAggregateSystemReadingAnalytics } from "../../utils/readingAnalytics";
 
 interface OverviewStats {
   totalReaders: number;
+  totalAdmins: number;
   totalBooks: number;
   userUploadedBooksCount: number;
   notificationsSentCount: number;
@@ -32,71 +34,68 @@ interface OverviewStats {
 interface ChartPoint {
   name: string;
   date: string;
+  dateIso: string;
   uploads: number;
   reads: number;
 }
 
 interface OverviewDashboardProps {
   getAdminHeaders: () => Promise<Record<string, string>>;
-  fallbackTotalBooks?: number;
-  fallbackUploadedCount?: number;
+  books: Book[];
   onNavigateModule?: (module: "moderation" | "users" | "notifications") => void;
 }
 
-const DEFAULT_CHART_DATA: ChartPoint[] = [
-  { name: "T2 (20/10)", date: "20/10", uploads: 3, reads: 45 },
-  { name: "T3 (21/10)", date: "21/10", uploads: 5, reads: 62 },
-  { name: "T4 (22/10)", date: "22/10", uploads: 4, reads: 54 },
-  { name: "T5 (23/10)", date: "23/10", uploads: 6, reads: 78 },
-  { name: "T6 (24/10)", date: "24/10", uploads: 5, reads: 84 },
-  { name: "T7 (25/10)", date: "25/10", uploads: 8, reads: 95 },
-  { name: "CN (26/10)", date: "26/10", uploads: 7, reads: 112 },
-];
-
 export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   getAdminHeaders,
-  fallbackTotalBooks = 12,
-  fallbackUploadedCount = 0,
+  books,
   onNavigateModule,
 }) => {
-  const [stats, setStats] = useState<OverviewStats>({
-    totalReaders: 4,
-    totalBooks: fallbackTotalBooks,
-    userUploadedBooksCount: fallbackUploadedCount,
-    notificationsSentCount: 2,
-  });
-  const [chartData, setChartData] = useState<ChartPoint[]>(DEFAULT_CHART_DATA);
+  const [stats, setStats] = useState<OverviewStats | null>(null);
+  const [chartData, setChartData] = useState<ChartPoint[]>([]);
   const [chartType, setChartType] = useState<"bar" | "line">("bar");
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const booksRef = useRef(books);
+  booksRef.current = books;
 
   const fetchOverview = useCallback(async () => {
     setIsLoading(true);
+    setError(null);
     try {
       const headers = await getAdminHeaders();
-      const res = await fetch("/api/admin/overview", { headers });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.stats) {
-          setStats({
-            totalReaders: data.stats.totalReaders ?? 4,
-            totalBooks: Math.max(data.stats.totalBooks ?? 0, fallbackTotalBooks),
-            userUploadedBooksCount: Math.max(
-              data.stats.userUploadedBooksCount ?? 0,
-              fallbackUploadedCount
-            ),
-            notificationsSentCount: data.stats.notificationsSentCount ?? 2,
-          });
-        }
-        if (Array.isArray(data.chartData) && data.chartData.length > 0) {
-          setChartData(data.chartData);
-        }
-      }
+      const [res, analytics] = await Promise.all([
+        fetch("/api/admin/overview", { headers, cache: "no-store" }),
+        fetchAndAggregateSystemReadingAnalytics({
+          currentBooks: booksRef.current,
+          currentRegistrations: [],
+          currentPaperSessions: [],
+          adminAuthHeaders: headers,
+        }),
+      ]);
+      if (!res.ok) throw new Error("Không thể tải thống kê tổng quan.");
+      const data = await res.json();
+      if (!data.stats || !Array.isArray(data.chartData)) throw new Error("Dữ liệu tổng quan chưa đầy đủ.");
+      if (analytics.fetchErrors?.length) throw new Error("Dữ liệu độc giả chưa đầy đủ.");
+      const totalAdmins = analytics.readerProfiles.filter(reader => reader.role === "admin").length;
+      setStats({
+        totalReaders: analytics.readerProfiles.length - totalAdmins,
+        totalAdmins,
+        totalBooks: data.stats.totalBooks,
+        userUploadedBooksCount: data.stats.userUploadedBooksCount,
+        notificationsSentCount: data.stats.notificationsSentCount,
+      });
+      const readsByDate = new Map(analytics.dailySeries7Days.map(day => [day.dateIso, day.sessions]));
+      setChartData(data.chartData.map((point: ChartPoint) => ({
+        ...point,
+        reads: readsByDate.get(point.dateIso) ?? 0,
+      })));
     } catch (err) {
       console.warn("Không thể tải dữ liệu thống kê tổng quan:", err);
+      setError("Không thể đồng bộ số liệu mới nhất từ cơ sở dữ liệu. Vui lòng thử lại.");
     } finally {
       setIsLoading(false);
     }
-  }, [getAdminHeaders, fallbackTotalBooks, fallbackUploadedCount]);
+  }, [getAdminHeaders]);
 
   useEffect(() => {
     fetchOverview();
@@ -105,10 +104,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const statCards = [
     {
       id: "readers",
-      label: "Tổng số Độc giả",
-      value: stats.totalReaders,
+      label: "Tổng học sinh & độc giả",
+      value: stats?.totalReaders ?? "—",
       unit: "tài khoản",
-      trend: "+18% tuần này",
+      trend: stats ? `${stats.totalAdmins} quản trị viên tính riêng` : "Đang tải",
       icon: Users,
       iconBg: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
       borderAccent: "hover:border-emerald-500/50",
@@ -117,7 +116,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     {
       id: "books",
       label: "Tổng số Sách hệ thống",
-      value: stats.totalBooks,
+      value: stats?.totalBooks ?? "—",
       unit: "tác phẩm",
       trend: "Kho sách chuẩn hóa",
       icon: BookOpen,
@@ -128,7 +127,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     {
       id: "uploaded",
       label: "Sách PDF Admin tải lên",
-      value: stats.userUploadedBooksCount,
+      value: stats?.userUploadedBooksCount ?? "—",
       unit: "bản công khai",
       trend: "Hiển thị trực tiếp",
       icon: Upload,
@@ -139,7 +138,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     {
       id: "notifications",
       label: "Số thông báo đã gửi",
-      value: stats.notificationsSentCount,
+      value: stats?.notificationsSentCount ?? "—",
       unit: "thông báo",
       trend: "Hệ thống AI Global",
       icon: Bell,
@@ -171,6 +170,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <span>Làm mới số liệu</span>
         </button>
       </div>
+
+      {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
 
       {/* 4 Stats Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -204,7 +205,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               </div>
               <div className="mt-4 pt-3 border-t border-stone-100 dark:border-slate-800/80 flex items-center justify-between text-[11px]">
                 <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
-                  <TrendingUp className="w-3.5 h-3.5" />
                   {card.trend}
                 </span>
                 {card.onClick && (

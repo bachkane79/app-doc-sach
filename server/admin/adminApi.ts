@@ -57,6 +57,9 @@ import {
 } from "../auth/authService";
 import { INITIAL_BOOKS } from "../../src/data/sampleBooks";
 import { UNABRIDGED_BOOKS } from "../../src/data/unabridgedBooks";
+import { pool } from "../../src/db/index.ts";
+import { getVietnamDateKey, shiftVietnamDateKey } from "../../src/utils/vietnamTime.ts";
+import type { Book } from "../../src/types";
 
 export const adminRouter = Router();
 
@@ -218,31 +221,50 @@ adminRouter.get("/overview", requireAdmin, asyncRoute(async (_req: AdminRequest,
     const users = (await loadUsers());
     const uploadedBooks = (await loadUserUploadedBooks());
     const notifications = (await loadGlobalNotifications());
+    const defaultBooks = await readDocument<Book[]>("default_catalog", INITIAL_BOOKS);
+    const publishedBooks = await listPublishedBooksCms();
 
-    const defaultIds = new Set(INITIAL_BOOKS.map((b) => b.id));
+    const defaultIds = new Set(defaultBooks.map((b) => b.id));
     UNABRIDGED_BOOKS.forEach((b) => defaultIds.add(b.id));
     uploadedBooks.forEach((b) => defaultIds.add(b.id));
+    publishedBooks.forEach((b) => { if (b.isPublic !== false) defaultIds.add(String(b.id)); });
 
     const daysOfWeek = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
-    const baseReads = [42, 58, 51, 67, 74, 89, 96];
-    const baseUploads = [2, 4, 3, 5, 4, 7, Math.max(3, uploadedBooks.length + 2)];
+    const today = getVietnamDateKey();
+    const firstDay = shiftVietnamDateKey(today, -6);
+    const { rows } = await pool.query<{ date_iso: string; reads: number }>(`
+      select date_iso, count(*)::int as reads from (
+        select date_iso from reading_sessions where minutes > 0 and date_iso between $1 and $2
+        union all
+        select reading_date from paper_reading_sessions where duration_minutes > 0 and reading_date between $1 and $2
+      ) matches group by date_iso`, [firstDay, today]);
+    const readsByDate = new Map(rows.map(row => [row.date_iso, row.reads]));
+    const uploadsByDate = new Map<string, number>();
+    for (const book of uploadedBooks) {
+      const timestamp = book.uploadedAt || book.publishedAt;
+      const date = timestamp ? new Date(timestamp) : null;
+      if (!date || Number.isNaN(date.getTime())) continue;
+      const dateIso = getVietnamDateKey(date);
+      uploadsByDate.set(dateIso, (uploadsByDate.get(dateIso) || 0) + 1);
+    }
 
     const chartData = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date();
-      d.setDate(d.getDate() - (6 - i));
-      const dayLabel = daysOfWeek[d.getDay()];
-      const dateStr = `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const dateIso = shiftVietnamDateKey(today, i - 6);
+      const [, month, day] = dateIso.split("-");
+      const dayLabel = daysOfWeek[new Date(`${dateIso}T00:00:00Z`).getUTCDay()];
+      const dateStr = `${day}/${month}`;
       return {
         name: `${dayLabel} (${dateStr})`,
+        dateIso,
         date: dateStr,
-        uploads: baseUploads[i],
-        reads: baseReads[i],
+        uploads: uploadsByDate.get(dateIso) || 0,
+        reads: readsByDate.get(dateIso) || 0,
       };
     });
 
     return res.json({
       stats: {
-        totalReaders: users.length,
+        totalReaders: users.filter(user => user.role !== "admin" && user.role !== "guest").length,
         totalBooks: defaultIds.size,
         userUploadedBooksCount: uploadedBooks.length,
         notificationsSentCount: notifications.length,

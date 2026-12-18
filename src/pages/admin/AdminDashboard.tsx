@@ -439,8 +439,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {activeModule === "overview" && (
               <OverviewDashboard
                 getAdminHeaders={getAdminAuthHeaders}
-                fallbackTotalBooks={books.length}
-                fallbackUploadedCount={uploadedBooksCount}
+                books={books}
                 onNavigateModule={(mod) => setActiveModule(mod)}
               />
             )}

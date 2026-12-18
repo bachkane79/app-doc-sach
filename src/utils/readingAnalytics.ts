@@ -154,6 +154,7 @@ export interface NormalizedReadingSession {
 
 export interface UnassignedReadingRecord {
   id: string;
+  sourceCollection: 'reading_sessions' | 'paper_reading_sessions';
   rawUid: string;
   rawName: string;
   rawEmail: string;
@@ -3445,13 +3446,10 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
 }): Promise<SystemReadingAnalyticsSummary> {
   const {
     currentBooks = [],
-    currentRegistrations = [],
-    currentPaperSessions = [],
-    currentUser,
     adminAuthHeaders = {},
   } = params;
 
-  const assignmentsMap = loadAdminSessionAssignments();
+  const assignmentsMap: AdminSessionAssignmentMap = {};
   const diagnostics: RawSourcesDiagnostics = {
     firestoreUsersCount: 0,
     firestoreReadingProgressCount: 0,
@@ -3486,71 +3484,16 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
     }
   };
 
-  // NGUỒN CHUẨN DUY NHẤT (SINGLE SOURCE OF TRUTH): CHỈ ĐỌC TỪ FIRESTORE & SERVER DATABASE
-  // TUYỆT ĐỐI KHÔNG NẠP HAY TRỘN DỮ LIỆU TỪ LOCALSTORAGE CỦA TRÌNH DUYỆT ĐANG XEM
+  // SQL is the authoritative source. Never merge browser caches or older API copies
+  // into a successful full snapshot, because deleted accounts must stay deleted.
   const globalSessionsMap = new Map<string, GlobalReadingSessionEntry>();
-
   const paperSessionsMap = new Map<string, PaperReadingSession>();
-  (Array.isArray(currentPaperSessions) ? currentPaperSessions : []).forEach((ps) => {
-    if (ps && toSafeStr(ps.id)) paperSessionsMap.set(toSafeStr(ps.id), ps);
-  });
-
   const registrationsMap = new Map<string, StudentExperimentRegistration>();
-  (Array.isArray(currentRegistrations) ? currentRegistrations : []).forEach((reg) => {
-    const regId = toSafeStr(reg?.id);
-    if (reg && regId && !isPlaceholderOrGuestUid(regId)) {
-      registrationsMap.set(regId, reg);
-    }
-  });
-
-  // 1. Tải thêm Phiên đọc sách từ nguồn phụ Backend (nếu có server Express; bỏ qua im lặng ở môi trường static/preview vì đã đọc trực tiếp Firestore)
-  const resolvedAdminHeaders = { ...getStoredAuthHeader(), ...adminAuthHeaders };
-  try {
-    const res = await fetch('/api/khkt/reading-sessions', { headers: resolvedAdminHeaders });
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
-      const data = await res.json();
-      if (Array.isArray(data?.sessions)) {
-        diagnostics.backendReadingSessionsCount = data.sessions.length;
-        data.sessions.forEach((s: GlobalReadingSessionEntry) => {
-          try {
-            if (!s || !toSafeStr(s.id)) return;
-            const cleanMins = sanitizeSessionMinutes(s.minutes);
-            if (cleanMins <= 0 && s.source !== 'quiz') return;
-            const cappedMins = Math.min(90, cleanMins);
-            const sId = toSafeStr(s.id);
-            globalSessionsMap.set(sId, {
-              ...s,
-              id: sId,
-              uid: toSafeStr(s.uid) || 'guest',
-              userEmail: toSafeStr(s.userEmail),
-              userName: toSafeStr(s.userName) || 'Độc giả',
-              dateIso: normalizeToVietnamDateIso(
-                s.dateIso || (s as any).readingDate || (s as any).date,
-                s.timestampMs,
-                ''
-              ),
-              timestampMs: Number(s.timestampMs) || 0,
-              bookTitle: toSafeStr(s.bookTitle) || 'Sách đọc trên READ+',
-              minutes: cappedMins,
-              pagesRead: sanitizeSessionPages(s.pagesRead, cappedMins),
-            });
-          } catch (itemErr) {
-            console.error('[AdminAnalytics] Lỗi phân tích backend reading session:', itemErr);
-          }
-        });
-      }
-    }
-  } catch {
-    // Nguồn phụ backend không khả dụng ở môi trường static/preview — tiếp tục dùng Firestore làm nguồn chuẩn duy nhất
-  }
-
-  // Tải 1 lần toàn bộ ảnh chụp dữ liệu từ Cloud SQL (/api/db/admin/snapshot)
-  let sqlSnapshot: SqlAdminSnapshot | null = null;
-  try {
-    sqlSnapshot = await sqlApiClient.getAdminSnapshot();
-  } catch (err) {
-    recordFetchError('cloud_sql_snapshot', err);
+  const sqlSnapshot: SqlAdminSnapshot = await sqlApiClient.getAdminSnapshot();
+  if (!sqlSnapshot || !Array.isArray(sqlSnapshot.users) || !Array.isArray(sqlSnapshot.readingSessions) ||
+      !Array.isArray(sqlSnapshot.paperReadingSessions) || !Array.isArray(sqlSnapshot.khktRegistrations) ||
+      !Array.isArray(sqlSnapshot.readingJournals)) {
+    throw new Error('Ảnh chụp dữ liệu SQL chưa đầy đủ. Vui lòng tải lại.');
   }
 
   if (sqlSnapshot && Array.isArray(sqlSnapshot.readingSessions)) {
@@ -3615,23 +3558,6 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
     });
   }
 
-  // 2. Tải thêm Phiên đọc sách giấy từ nguồn phụ Backend (nếu có) & Cloud SQL
-  try {
-    const res = await fetch('/api/khkt/paper-sessions?all=true', { headers: resolvedAdminHeaders });
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
-      const data = await res.json();
-      if (Array.isArray(data?.sessions)) {
-        data.sessions.forEach((ps: PaperReadingSession) => {
-          const psId = toSafeStr(ps?.id);
-          if (ps && psId) paperSessionsMap.set(psId, { ...ps, id: psId });
-        });
-      }
-    }
-  } catch {
-    // Nguồn phụ không khả dụng
-  }
-
   if (sqlSnapshot && Array.isArray(sqlSnapshot.paperReadingSessions)) {
     sqlSnapshot.paperReadingSessions.forEach((rawDoc) => {
       const d = rawDoc as unknown as PaperReadingSession;
@@ -3646,25 +3572,6 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
         console.warn(`[AdminAnalytics] Lỗi xử lý paper_reading_sessions/${d?.id}:`, docErr);
       }
     });
-  }
-
-  // 3. Tải danh sách Hồ sơ đăng ký KHKT từ Cloud SQL (& nguồn phụ Backend nếu có)
-  try {
-    const res = await fetch('/api/khkt/registrations', { headers: resolvedAdminHeaders });
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
-      const data = await res.json();
-      if (Array.isArray(data?.registrations)) {
-        data.registrations.forEach((reg: StudentExperimentRegistration) => {
-          const regId = toSafeStr(reg?.id);
-          if (reg && regId && !isPlaceholderOrGuestUid(regId)) {
-            registrationsMap.set(regId, { ...reg, id: regId });
-          }
-        });
-      }
-    }
-  } catch {
-    // Nguồn phụ không khả dụng
   }
 
   if (sqlSnapshot && Array.isArray(sqlSnapshot.khktRegistrations)) {
@@ -3991,6 +3898,14 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
         }
       }
 
+      // Legacy sessions sometimes used a lowercased UID. Merge that alias only
+      // when at least one record has no real login email.
+      const isPlaceholderEmail = (email: string) => !email || email.endsWith('@readplus.local');
+      if (rawUid && (isPlaceholderEmail(normEmail) || isPlaceholderEmail(uEmail)) &&
+          [uUid, ...u.aliasUids].some(id => id && id.toLowerCase() === rawUid.toLowerCase())) {
+        return true;
+      }
+
       // 3. Khớp theo Email (trim + lowercase, tối thiểu > 3 ký tự)
       if (hasMergeableEmail) {
         const isCandAdmin = isPrimaryAdminAccount({
@@ -4295,43 +4210,40 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
     }
   });
 
-  // B. Nạp danh sách tài khoản chính thức từ nguồn phụ Backend `/api/admin/users` (nếu có)
-  try {
-    const res = await fetch('/api/admin/users', {
-      headers: { ...adminAuthHeaders },
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
-      const data = await res.json();
-      const apiUsers = Array.isArray(data?.users) ? data.users : [];
-      apiUsers.forEach((u: any) => {
-        try {
-          if (!u || typeof u !== 'object') return;
-          const candUid = toSafeStr(u.id || u.uid);
-          if (!candUid || isPlaceholderOrGuestUid(candUid)) return;
-          findOrCreateUnifiedUser(
-            {
-              uid: candUid,
-              name: u.name || u.displayName || u.username,
-              email: u.email,
-              role:
-                isPrimaryAdminAccount({ email: u.email, name: u.name, uid: candUid }) ||
-                toSafeStr(u.role).toLowerCase() === 'admin'
-                  ? 'admin'
-                  : 'reader',
-              avatar: u.avatar,
-              lastKnownDateIso: u.lastLoginAt || u.createdAt,
-            },
-            true
-          );
-        } catch (apiUserErr) {
-          console.error('[AdminAnalytics] Lỗi xử lý backend user:', apiUserErr);
-        }
-      });
+  // B. Nạp danh sách tài khoản đăng nhập và hồ sơ quản trị từ máy chủ
+  const res = await fetch('/api/admin/users', {
+    headers: { ...getStoredAuthHeader(), ...adminAuthHeaders },
+    cache: 'no-store',
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (!res.ok || !contentType.includes('application/json')) throw new Error('Không thể tải danh sách tài khoản.');
+  const data = await res.json();
+  if (!Array.isArray(data?.users)) throw new Error('Danh sách tài khoản chưa đầy đủ.');
+  const apiUsers = data.users;
+  apiUsers.forEach((u: any) => {
+    try {
+      if (!u || typeof u !== 'object') return;
+      const candUid = toSafeStr(u.id || u.uid);
+      if (!candUid || isPlaceholderOrGuestUid(candUid)) return;
+      findOrCreateUnifiedUser(
+        {
+          uid: candUid,
+          name: u.name || u.displayName || u.username,
+          email: u.email,
+          role:
+            isPrimaryAdminAccount({ email: u.email, name: u.name, uid: candUid }) ||
+            toSafeStr(u.role).toLowerCase() === 'admin'
+              ? 'admin'
+              : 'reader',
+          avatar: u.avatar,
+          lastKnownDateIso: u.lastLoginAt || u.createdAt,
+        },
+        true
+      );
+    } catch (apiUserErr) {
+      console.error('[AdminAnalytics] Lỗi xử lý backend user:', apiUserErr);
     }
-  } catch {
-    // Nguồn phụ backend không khả dụng ở môi trường static/preview — tiếp tục đọc từ Firestore
-  }
+  });
 
   // C. Nạp danh sách người dùng từ Cloud Firestore `/users` (Bọc try/catch từng bản ghi để 1 bản ghi lỗi không làm sập toàn bộ danh sách)
   const parseJsonFieldSafely = <T,>(
@@ -4825,7 +4737,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
     });
   }
 
-  // D. Đối chiếu các phiên đọc với danh sách độc giả (Gộp hoặc tạo hồ sơ cho mọi học sinh có định danh hợp lệ)
+  // D. Đối chiếu các phiên đọc với danh sách độc giả (Chỉ gán vào các hồ sơ hiện có; phiên mồ côi chuyển đến đối soát)
   allGlobalSessions.forEach((gs) => {
     try {
       if (!gs || !hasValidReaderIdentity(gs)) return;
@@ -4839,7 +4751,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
           role: gs.studentClass || gs.cccdNumber ? 'student' : 'reader',
           lastKnownDateIso: gs.dateIso,
         },
-        true
+        false
       );
     } catch (err) {
       console.error('[AdminAnalytics] Lỗi ánh xạ global session:', err);
@@ -4858,36 +4770,12 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
           role: 'student',
           lastKnownDateIso: ps.readingDate || ps.completedAt,
         },
-        true
+        false
       );
     } catch (err) {
       console.error('[AdminAnalytics] Lỗi ánh xạ paper session:', err);
     }
   });
-
-  // E. Đảm bảo tài khoản chính thức đang đăng nhập có mặt trong danh sách
-  if (currentUser && !isPlaceholderOrGuestUid(currentUser.uid)) {
-    try {
-      findOrCreateUnifiedUser(
-        {
-          uid: currentUser.uid,
-          name: currentUser.name,
-          email: currentUser.email || '',
-          role:
-            isPrimaryAdminAccount({
-              email: currentUser.email,
-              name: currentUser.name,
-              uid: currentUser.uid,
-            }) || currentUser.role === 'admin'
-              ? 'admin'
-              : 'reader',
-        },
-        true
-      );
-    } catch (err) {
-      console.error('[AdminAnalytics] Lỗi thêm currentUser:', err);
-    }
-  }
 
   // E2. Vòng gộp bắc cầu (Transitive Alias Merging):
   // TUYỆT ĐỐI KHÔNG gộp khi khóa bị rỗng — chỉ gộp khi CCCD >= 6 chữ số, Email > 3 ký tự, hoặc UID hợp lệ không rỗng!
@@ -5086,6 +4974,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
       const mins = cleanMins;
       unassignedRecords.push({
         id: gs.id,
+        sourceCollection: 'reading_sessions',
         rawUid: gs.uid || 'guest',
         rawName: gs.userName || 'Chưa rõ tên',
         rawEmail: gs.userEmail || '',
@@ -5138,6 +5027,7 @@ export async function fetchAndAggregateSystemReadingAnalytics(params: {
       const mins = sanitizeSessionMinutes(ps.durationMinutes);
       unassignedRecords.push({
         id: ps.id,
+        sourceCollection: 'paper_reading_sessions',
         rawUid: String((ps as any).uid || 'guest-paper'),
         rawName: ps.studentName || 'Học sinh chưa định danh',
         rawEmail: ps.studentEmail || '',
@@ -5205,49 +5095,17 @@ export async function assignUnassignedRecordToReader(params: {
   targetReader: ReaderAnalyticsProfile;
 }): Promise<void> {
   const { record, targetReader } = params;
-  const currentMap = loadAdminSessionAssignments();
-  currentMap[record.id] = {
-    targetUid: targetReader.uid,
-    targetName: targetReader.name,
-    targetEmail: targetReader.email || '',
-    targetCccd: targetReader.cccdNumber,
-    targetClass: targetReader.className,
-    assignedAt: new Date().toISOString(),
-  };
-  saveAdminSessionAssignments(currentMap);
-
-  recordGlobalReadingSession({
-    id: record.id,
-    uid: targetReader.uid,
-    userEmail: targetReader.email || '',
-    userName: targetReader.name,
-    cccdNumber: targetReader.cccdNumber,
-    studentClass: targetReader.className,
-    dateIso: record.dateIso,
-    minutes: sanitizeSessionMinutes(record.minutes) || 10,
-    pagesRead: sanitizeSessionPages(record.pagesRead, sanitizeSessionMinutes(record.minutes) || 10),
-    bookTitle: record.bookTitle,
-    author: record.author,
-    source: record.sourceType === 'loan' ? 'paper_camera' : record.sourceType,
-    verificationScore: record.verificationScore,
+  await sqlApiClient.commitForensicRecovery({
+    userUpdates: [],
+    orphanReassignments: [{
+      collection: record.sourceCollection,
+      id: record.id,
+      targetUid: targetReader.uid,
+      targetName: targetReader.name,
+      targetEmail: targetReader.email || '',
+      targetCccd: targetReader.cccdNumber || '',
+    }],
   });
-
-  try {
-    await fetch('/api/khkt/reading-sessions/assign', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getStoredAuthHeader() },
-      body: JSON.stringify({
-        recordId: record.id,
-        targetUid: targetReader.uid,
-        targetName: targetReader.name,
-        targetEmail: targetReader.email || '',
-        targetCccd: targetReader.cccdNumber || '',
-        targetClass: targetReader.className || '',
-      }),
-    });
-  } catch {
-    // Ignore network errors
-  }
 }
 
 export async function cleanAndRecalculateSystemAnalytics(_params?: {
